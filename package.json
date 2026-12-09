@@ -6,7 +6,9 @@
 	"description": "Voyage Loom: a personal, local screen recorder and editor.",
 	"scripts": {
 		"start": "node server.mjs",
-		"test": "node --test test/"
+		"test": "node --test test/",
+		"share:build": "./scripts/build-share.sh",
+		"share:deploy": "./scripts/build-share.sh && cd share && vercel deploy --prod --yes"
 	},
 	"dependencies": {
 		"@vercel/blob": "^2.9.0",

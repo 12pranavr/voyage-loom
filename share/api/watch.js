@@ -143,11 +143,12 @@ function rawPage(meta, slug, ours) {
 <div class="card">
 	<div class="row">
 		<div style="flex:1;min-width:220px">
-			<h2>Raw recording</h2>
+			<h2>Shared for editing</h2>
 			<h1>${esc(title)}</h1>
 			<p class="meta">${esc([length(meta.duration), megabytes(meta.bytes), meta.sharedAt ? `Shared ${new Date(meta.sharedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}` : ""].filter(Boolean).join(" · "))}</p>
 		</div>
-		<a class="btn primary" href="${esc(viaSite(meta.zip))}" download>Download raw package</a>
+		${meta.editor ? `<a class="btn primary" href="/e/${esc(slug)}">Open the editor</a>` : ""}
+		<a class="btn${meta.editor ? "" : " primary"}" href="${esc(viaSite(meta.zip))}" download>Download the files</a>
 	</div>
 	${meta.note ? `<p class="desc">${richText(meta.note)}</p>` : ""}
 	<div class="section">
@@ -157,6 +158,7 @@ function rawPage(meta, slug, ours) {
 	<div class="section">
 		<h2>How to use it</h2>
 		<ol class="steps">
+			${meta.editor ? `<li><strong>In your browser:</strong> press <strong>Open the editor</strong>. The full Voyage Loom editor opens with this recording and the edit as it was shared. Nothing to install, and what you change is saved for the owner.</li>` : ""}
 			<li><strong>In Voyage Loom:</strong> open All recordings, press <strong>Import</strong>, and paste this page's link. The recording opens in your editor with the same edit.</li>
 			<li><strong>In any other editor:</strong> download and unzip the package. The screen, camera and microphone are separate files that start at the same moment, so line them up at 0:00.</li>
 		</ol>

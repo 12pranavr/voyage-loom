@@ -15,6 +15,8 @@ import {
 	cleanSegments,
 	defaultEdit,
 	outputTimeline,
+	mergeEdit,
+	strictEdit,
 } from "./lib/layout.mjs";
 import { planExport } from "./lib/render.mjs";
 import {
@@ -23,6 +25,7 @@ import {
 	loadShareConfig,
 	publish,
 	publishRaw,
+	readRemoteEdit,
 	readComments,
 	unpublish,
 	unpublishRaw,
@@ -223,7 +226,7 @@ function summary(p) {
 		tracks: Object.keys(p.tracks || {}),
 		thumb: p.thumb ? `/media/${p.id}/${p.thumb}` : null,
 		shared: p.share ? { url: p.share.url, at: p.share.at } : null,
-		rawShared: p.rawShare ? { url: p.rawShare.url, at: p.rawShare.at } : null,
+		rawShared: p.rawShare ? { url: p.rawShare.editUrl || p.rawShare.url, at: p.rawShare.at } : null,
 		exported: p.lastExport
 			? { name: p.lastExport.name, at: p.lastExport.at, duration: p.lastExport.duration }
 			: null,
@@ -556,6 +559,7 @@ async function finalizeRecording(id, body) {
 // A strip of small frames across the recording, shown behind the timeline.
 const FILM = { count: 40, width: 160, height: 90 };
 const filmstripJobs = new Map();
+const windowsOpen = new Set();
 
 function makeFilmstrip(id) {
 	if (filmstripJobs.has(id)) return filmstripJobs.get(id);
@@ -613,22 +617,6 @@ async function updateProject(id, body) {
 	if (body.edit && typeof body.edit === "object") project.edit = mergeEdit(project.edit, body.edit, project.duration, project.tracks);
 	await saveProject(project);
 	return project;
-}
-
-// Takes only the known fields of an incoming edit, on top of the current one.
-function mergeEdit(current, e, duration, tracks) {
-	return {
-		...current,
-		transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : current.transition,
-		output: typeof e.output === "string" ? e.output.slice(0, 20) : current.output,
-		fit: e.fit === "screen" || e.fit === "fixed" ? e.fit : current.fit || "fixed",
-		fps: e.fps === 60 || e.fps === 30 ? e.fps : current.fps || 30,
-		quality: e.quality === "high" || e.quality === "standard" ? e.quality : current.quality || "standard",
-		segments: cleanSegments(e.segments ?? current.segments, duration, tracks),
-		bubble: { ...current.bubble, ...(e.bubble && typeof e.bubble === "object" ? e.bubble : {}) },
-		background: { ...current.background, ...(e.background && typeof e.background === "object" ? e.background : {}) },
-		audio: { ...current.audio, ...(e.audio && typeof e.audio === "object" ? e.audio : {}) },
-	};
 }
 
 async function trashRecording(id) {
@@ -907,6 +895,44 @@ function startRawShare(project, note) {
 	return job;
 }
 
+// Light copies of every track, plus the timeline pictures, for the online editor.
+// Sizes in the project stay the original ones, so the edit means the same thing everywhere.
+async function makeEditorFiles(project, dir, work, job) {
+	const out = path.join(work, "editor");
+	await fsp.mkdir(out, { recursive: true });
+	const files = [];
+	const tracks = {};
+	const entries = Object.entries(project.tracks);
+	for (const [index, [key, track]] of entries.entries()) {
+		const source = path.join(dir, track.file);
+		const isVideo = key === "screen" || key === "camera";
+		const name = isVideo ? `${key}.mp4` : `${key}.m4a`;
+		const target = path.join(out, name);
+		const [maxWidth, maxHeight, maxKbps] = key === "screen" ? [1920, 1080, 3500] : [1280, 1280, 1800];
+		const result = await runFfmpeg(
+			isVideo
+				? [
+						"-y", "-hide_banner", "-loglevel", "error", "-i", source, "-an",
+						"-vf", `scale=w='min(iw,${maxWidth})':h='min(ih,${maxHeight})':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30`,
+						"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-crf", "24",
+						"-maxrate", `${maxKbps}k`, "-bufsize", `${maxKbps * 2}k`, "-g", "30", "-pix_fmt", "yuv420p",
+						"-movflags", "+faststart", target,
+					]
+				: ["-y", "-hide_banner", "-loglevel", "error", "-i", source, "-vn", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", target],
+		);
+		if (result.code !== 0) throw new Error(`Could not prepare the ${TRACK_NOTES[key] || key} for the online editor.\n${result.stderr.slice(-400)}`);
+		files.push({ name, file: target });
+		tracks[key] = { ...track, file: name };
+		job.progress = 0.02 + ((index + 1) / entries.length) * 0.1;
+	}
+	await makeFilmstrip(project.id).catch(() => {});
+	await makeWaveform(project.id).catch(() => {});
+	for (const name of ["filmstrip.jpg", "wave.png"]) {
+		if (fs.existsSync(path.join(dir, name))) files.push({ name, file: path.join(dir, name) });
+	}
+	return { files, project: { name: project.name, duration: project.duration, tracks, edit: project.edit } };
+}
+
 async function runRawShare(project, job, note) {
 	const dir = recDir(project.id);
 	const work = path.join(dir, ".share-raw");
@@ -933,7 +959,9 @@ async function runRawShare(project, job, note) {
 		// -0: no compression (video does not shrink), -j: no folders inside.
 		const zipped = await runTool("/usr/bin/zip", ["-0", "-j", "-q", zipFile, path.join(work, "project.json"), ...names.map((n) => path.join(dir, n))]);
 		if (zipped.code !== 0) throw new Error(`Could not pack the recording.\n${zipped.stderr.slice(-300)}`);
-		job.progress = 0.1;
+		job.stage = "Preparing the online editor";
+		const editor = await makeEditorFiles(project, dir, work, job);
+		job.progress = 0.12;
 		job.stage = "Uploading";
 		const share = await publishRaw({
 			config: shareConfig,
@@ -941,8 +969,9 @@ async function runRawShare(project, job, note) {
 			zipFile,
 			files,
 			note,
+			editor,
 			onProgress: (p) => {
-				job.progress = 0.1 + p * 0.9;
+				job.progress = 0.12 + p * 0.88;
 			},
 		});
 		const fresh = await loadProject(project.id);
@@ -950,7 +979,7 @@ async function runRawShare(project, job, note) {
 		await saveProject(fresh);
 		job.progress = 1;
 		job.status = "done";
-		job.url = share.url;
+		job.url = share.editUrl || share.url;
 		job.megabytes = Math.round(share.bytes / 1e5) / 10;
 	} finally {
 		await fsp.rm(work, { recursive: true, force: true });
@@ -1039,7 +1068,7 @@ async function importFromLink(link) {
 	} catch {
 		throw new HttpError(400, "Paste the full link, starting with https://");
 	}
-	const slug = /^\/v\/([a-z0-9]{16,40})\/?$/.exec(url.pathname)?.[1];
+	const slug = /^\/[ve]\/([a-z0-9]{16,40})\/?$/.exec(url.pathname)?.[1];
 	if (url.protocol !== "https:" || !slug) throw new HttpError(400, "That does not look like a Voyage Loom share link.");
 	const lookup = await fetch(`${url.origin}/api/meta?slug=${slug}`).catch(() => null);
 	const meta = lookup?.ok ? await lookup.json().catch(() => null) : null;
@@ -1131,6 +1160,20 @@ async function route(req, res) {
 
 	if (parts[0] === "api") {
 		if (parts[1] === "health") return sendJson(res, 200, { ok: true, app: "voyage-loom" });
+		// Every open Voyage Loom window holds this connection, so the Mac app can tell
+		// whether a window is already open before it opens another one.
+		if (parts[1] === "presence") {
+			res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+			res.write(": hello\n\n");
+			windowsOpen.add(res);
+			const beat = setInterval(() => res.write(": beat\n\n"), 25000);
+			req.on("close", () => {
+				clearInterval(beat);
+				windowsOpen.delete(res);
+			});
+			return;
+		}
+		if (parts[1] === "windows") return sendJson(res, 200, { open: windowsOpen.size });
 		if (parts[1] === "info") {
 			return sendJson(res, 200, {
 				dataDir: DATA_DIR,
@@ -1233,6 +1276,27 @@ async function route(req, res) {
 					throw new HttpError(422, "Every part is cut, so there is nothing to export.");
 				}
 				return sendJson(res, 202, startExport(project));
+			} else if (action === "share-raw" && parts[4] === "edit" && method === "GET") {
+				// What the other editor last saved online, if it is newer than what was already seen here.
+				const project = await loadProject(id);
+				const remote = project.rawShare ? await readRemoteEdit({ share: project.rawShare }) : null;
+				const seen = project.rawShare?.seenAt || project.rawShare?.at || "";
+				if (!remote || remote.savedAt <= seen) return sendJson(res, 200, { remote: null });
+				return sendJson(res, 200, {
+					remote: {
+						savedAt: remote.savedAt,
+						by: String(remote.by || "").slice(0, 60),
+						edit: strictEdit(project.edit, remote.edit, project.duration, project.tracks),
+					},
+				});
+			} else if (action === "share-raw" && parts[4] === "seen" && method === "POST") {
+				const project = await loadProject(id);
+				const body = await readJson(req);
+				if (project.rawShare && typeof body.savedAt === "string" && !Number.isNaN(Date.parse(body.savedAt))) {
+					project.rawShare.seenAt = body.savedAt;
+					await saveProject(project);
+				}
+				return sendJson(res, 200, { ok: true });
 			} else if (action === "share-raw") {
 				if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
 				const project = await loadProject(id);

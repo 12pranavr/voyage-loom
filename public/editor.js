@@ -34,6 +34,10 @@ const PICTO = {
 	screen: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 7.500h16M6 12h10" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></svg>',
 };
 
+// On the share site this same editor runs online: window.VL_ONLINE describes the shared
+// recording, saving goes to the share site, and exporting and sharing stay with the owner.
+const online = globalThis.VL_ONLINE || null;
+
 export async function mountEditor(root, id) {
 	const project = await api(`/api/recordings/${id}`);
 	if (project.status !== "ready") throw new Error("This recording is not ready to edit.");
@@ -504,7 +508,7 @@ export async function mountEditor(root, id) {
 	}
 
 	// ---------- saving ----------
-	const saveLabel = h("span", { class: "muted small save-label" }, "All changes saved");
+	const saveLabel = h("span", { class: "muted small save-label" }, (online ? "Saved online" : "All changes saved"));
 
 	function scheduleSave() {
 		savePending = true;
@@ -521,7 +525,7 @@ export async function mountEditor(root, id) {
 		saving = saving
 			.then(() => api(`/api/recordings/${id}`, { method: "PUT", json: body }))
 			.then(() => {
-				if (!savePending) saveLabel.textContent = "All changes saved";
+				if (!savePending) saveLabel.textContent = (online ? "Saved online" : "All changes saved");
 			})
 			.catch((err) => {
 				saveLabel.textContent = "Could not save";
@@ -1462,11 +1466,22 @@ export async function mountEditor(root, id) {
 			"div",
 			{ class: "share-panel" },
 			rawShare
-				? [linkRow(rawShare.url), h("p", { class: "muted small" }, `Raw package shared ${new Date(rawShare.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}${megabytes ? `, ${megabytes >= 1000 ? `${(megabytes / 1000).toFixed(1)} GB` : `${megabytes} MB`}` : ""}.`)]
+				? [
+						rawShare.editUrl ? h("p", { class: "form-label" }, "Editor link") : null,
+						linkRow(rawShare.editUrl || rawShare.url),
+						h(
+							"p",
+							{ class: "muted small" },
+							rawShare.editUrl
+								? "Opens this editor in their browser with your screen, camera and sound and the edit as it is now. Nothing to install. What they change shows up here the next time you open this recording, and you export the final video."
+								: "This link was made before the online editor existed and only offers the files. Press Upload again to turn it into an editor link.",
+						),
+						h("p", { class: "muted small" }, `Shared ${new Date(rawShare.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}${megabytes ? `, ${megabytes >= 1000 ? `${(megabytes / 1000).toFixed(1)} GB` : `${megabytes} MB`}` : ""}. The original files can also be downloaded from the link.`),
+					]
 				: h(
 						"p",
 						{ class: "muted" },
-						"Hand the recording to someone else to edit. This uploads the original screen, camera and microphone files plus your edit as one package. Anyone with the link can download it, open it in their Voyage Loom with Import, or use the files in any editor.",
+						"Hand the edit to someone else. They get a link that opens this full editor in their browser, with your screen, camera and sound and the edit as it is now. Nothing to install. Their changes come back to you here. The original files are included too, for anyone who prefers another editor.",
 					),
 			rawShare
 				? null
@@ -1474,7 +1489,7 @@ export async function mountEditor(root, id) {
 			h(
 				"div",
 				{ class: "btn-row" },
-				h("button", { class: rawShare ? "btn" : "btn primary", onClick: () => runJob(`/api/recordings/${id}/share-raw`, { note }, "Sharing the raw recording") }, rawShare ? "Upload again" : "Upload and create raw link"),
+				h("button", { class: rawShare ? "btn" : "btn primary", onClick: () => runJob(`/api/recordings/${id}/share-raw`, { note }, "Sharing with an editor") }, rawShare ? "Upload again" : "Upload and create editor link"),
 				h("div", { class: "spacer" }),
 				rawShare
 					? h(
@@ -1482,11 +1497,11 @@ export async function mountEditor(root, id) {
 							{
 								class: "btn ghost danger-ghost",
 								onClick: async () => {
-									if (!confirm("Stop sharing the raw recording?\n\nThe link stops working and the uploaded package is deleted. Nothing on this Mac is touched.")) return;
+									if (!confirm("Stop sharing with the editor?\n\nThe link stops working and everything uploaded for it is deleted, including changes the editor saved that you have not loaded yet. Nothing on this Mac is touched.")) return;
 									try {
 										await api(`/api/recordings/${id}/share-raw`, { method: "DELETE" });
 										await refreshMeta();
-										toast("Raw link removed.");
+										toast("Editor link removed.");
 										openShare();
 									} catch (err) {
 										toast(err.message, "error");
@@ -1513,7 +1528,7 @@ export async function mountEditor(root, id) {
 			h("button", { class: `tab${shareTab === key ? " active" : ""}`, onClick: () => { shareTab = key; openShare(); } }, label, (key === "client" ? share : rawShare) ? h("span", { class: "tab-dot" }) : null);
 		showModal(
 			h("div", { class: "modal-head" }, h("h2", {}, "Share"), h("button", { class: "btn small ghost", onClick: closeModal }, "Close")),
-			h("div", { class: "tabs share-tabs" }, tabButton("client", "For a client"), tabButton("raw", "Raw, for an editor")),
+			h("div", { class: "tabs share-tabs" }, tabButton("client", "For a client"), tabButton("raw", "For an editor")),
 			shareTab === "client" ? clientPanel() : rawPanel(),
 		);
 		modal.firstChild.classList.add("wide");
@@ -1521,8 +1536,8 @@ export async function mountEditor(root, id) {
 	shareBtn.addEventListener("click", openShare);
 	markShareButton();
 	// Is there already a background picture saved for this recording?
-	fetch(`/media/${id}/share-bg.jpg`, { method: "HEAD" })
-		.then((res) => (res.ok ? "share-bg.jpg" : fetch(`/media/${id}/share-bg.png`, { method: "HEAD" }).then((r) => (r.ok ? "share-bg.png" : false))))
+	(online ? Promise.resolve({ ok: false }) : fetch(`/media/${id}/share-bg.jpg`, { method: "HEAD" }))
+		.then((res) => (res.ok ? "share-bg.jpg" : online ? false : fetch(`/media/${id}/share-bg.png`, { method: "HEAD" }).then((r) => (r.ok ? "share-bg.png" : false))))
 		.then((found) => {
 			hasBgFile.value = found;
 		})
@@ -1536,8 +1551,81 @@ export async function mountEditor(root, id) {
 			scheduleSave();
 		},
 	});
+	if (online) nameInput.readOnly = true;
 	const centerEl = h("div", { class: "ed-center" }, h("div", { class: "ed-stage" }, canvas), transport);
-	const watchLink = h("a", { class: "btn ghost", href: `/watch/${id}`, target: "_blank", hidden: !lastExport }, "Last export");
+	const watchLink = h("a", { class: "btn ghost", href: `/watch/${id}`, target: "_blank", hidden: !lastExport || !!online }, "Last export");
+
+	// A thin bar under the top row: the owner's note online, or "your editor made changes" in the app.
+	const notice = h("div", { class: "ed-notice", hidden: true });
+	function showNotice(...content) {
+		fill(notice, ...content);
+		notice.hidden = false;
+	}
+	const hideNotice = () => {
+		notice.hidden = true;
+	};
+	const when = (iso) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+	if (online) {
+		// Online, the big button hands the edit back instead of exporting.
+		exportBtn.textContent = "Finish";
+		exportBtn.removeEventListener("click", openExport);
+		exportBtn.addEventListener("click", async () => {
+			const who = h("input", { type: "text", maxLength: 60, placeholder: "Your name", value: online.getName() });
+			who.addEventListener("input", () => {
+				online.setName(who.value);
+				scheduleSave();
+			});
+			const copy = h("button", { class: "btn" }, "Copy link");
+			copy.addEventListener("click", () => copyText(location.href, copy, "Copy link"));
+			showModal(
+				h("h2", {}, "Your edit is saved"),
+				h("p", { class: "muted" }, "Every change you make here is saved online as you go. The owner sees your edit the next time they open this recording in Voyage Loom, and exports the final video from there in full quality."),
+				h("label", { class: "form-field" }, h("span", { class: "form-label" }, "Your name, so they know whose edit it is"), who),
+				h("p", { class: "muted small" }, "This editor plays light copies of the files so it runs smoothly in a browser. The final video is made from the originals."),
+				h(
+					"div",
+					{ class: "btn-row" },
+					copy,
+					online.zip ? h("a", { class: "btn", href: online.zip, download: "" }, `Download the original files${online.zipSize ? ` (${online.zipSize})` : ""}`) : null,
+					h("div", { class: "spacer" }),
+					h("button", { class: "btn primary", onClick: closeModal }, "Done"),
+				),
+			);
+			await flushSave();
+		});
+		if (online.note) {
+			showNotice(h("strong", {}, "Note from the owner"), h("span", { class: "ed-notice-text", title: online.note }, online.note), h("button", { class: "btn small ghost", onClick: hideNotice }, "Hide"));
+		}
+	} else if (rawShare?.editUrl) {
+		// Did the other editor save changes online since this was last looked at?
+		api(`/api/recordings/${id}/share-raw/edit`)
+			.then(({ remote }) => {
+				if (!remote || disposed) return;
+				const seen = () => api(`/api/recordings/${id}/share-raw/seen`, { method: "POST", json: { savedAt: remote.savedAt } }).catch(() => {});
+				showNotice(
+					h("strong", {}, "Your editor made changes"),
+					h("span", { class: "ed-notice-text" }, `${remote.by ? `${remote.by} saved` : "Saved"} ${when(remote.savedAt)} in the online editor.`),
+					h(
+						"button",
+						{
+							class: "btn small primary",
+							onClick: () => {
+								commit(() => {
+									edit = { ...edit, ...structuredClone(remote.edit) };
+								});
+								seen();
+								hideNotice();
+								toast("Loaded your editor's changes. Undo brings your own edit back.");
+							},
+						},
+						"Load their edit",
+					),
+					h("button", { class: "btn small ghost", onClick: () => (seen(), hideNotice()) }, "Keep mine"),
+				);
+			})
+			.catch(() => {});
+	}
 
 	root.append(
 		h(
@@ -1546,7 +1634,9 @@ export async function mountEditor(root, id) {
 			h(
 				"header",
 				{ class: "ed-top" },
-				h("button", { class: "btn ghost", onClick: () => go("#/") }, "← Recordings"),
+				online
+					? h("div", { class: "brand ed-brand" }, h("img", { src: "/icon.svg", alt: "" }), h("span", {}, "Voyage Loom"))
+					: h("button", { class: "btn ghost", onClick: () => go("#/") }, "← Recordings"),
 				h("div", { class: "divider" }),
 				nameInput,
 				h(
@@ -1561,6 +1651,7 @@ export async function mountEditor(root, id) {
 				appInfo.shareEnabled ? shareBtn : null,
 				exportBtn,
 			),
+			notice,
 			h(
 				"div",
 				{ class: "ed-body" },

@@ -1,12 +1,12 @@
-import { mountEditor } from "/editor.js";
-import { mountLibrary } from "/library.js";
-import { mountRecorder } from "/recorder.js";
-import { missingCount, mountSetup, readChecks } from "/setup.js";
+// The same file runs in two places: the Voyage Loom app on this Mac, and the online
+// editor on the share site (where window.VL_ONLINE is set and only the editor is loaded).
+const online = globalThis.VL_ONLINE || null;
 
 const app = document.getElementById("app");
 let unmount = null;
 
 export async function api(path, options = {}) {
+	if (online) return online.api(path, options);
 	const init = { method: options.method || "GET", headers: {} };
 	if (options.json !== undefined) {
 		init.headers["Content-Type"] = "application/json";
@@ -154,10 +154,8 @@ export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) 
 	// A dot on "Setup checklist" while a permission is still missing.
 	const setupDot = h("span", { class: "nav-dot", hidden: true, title: "Something still needs allowing" });
 	const setupItem = item("setup", "Setup checklist", "check", () => go("#/setup"), setupDot);
-	readChecks()
-		.then((checks) => {
-			setupDot.hidden = missingCount(checks) === 0;
-		})
+	import("/setup.js")
+		.then(({ missingCount, readChecks }) => readChecks().then((checks) => (setupDot.hidden = missingCount(checks) === 0)))
 		.catch(() => {});
 
 	const allItem = dropTarget(item("library", "All recordings", "library", () => go("#/"), badge), null);
@@ -257,10 +255,10 @@ async function render() {
 	app.replaceChildren();
 	window.scrollTo(0, 0);
 	try {
-		if (parts[0] === "record") unmount = await mountRecorder(app, params);
-		else if (parts[0] === "setup") unmount = await mountSetup(app);
-		else if (parts[0] === "edit" && parts[1]) unmount = await mountEditor(app, parts[1]);
-		else unmount = await mountLibrary(app, parts[0] === "folder" ? parts[1] : null);
+		if (parts[0] === "record") unmount = await (await import("/recorder.js")).mountRecorder(app, params);
+		else if (parts[0] === "setup") unmount = await (await import("/setup.js")).mountSetup(app);
+		else if (parts[0] === "edit" && parts[1]) unmount = await (await import("/editor.js")).mountEditor(app, parts[1]);
+		else unmount = await (await import("/library.js")).mountLibrary(app, parts[0] === "folder" ? parts[1] : null);
 	} catch (err) {
 		console.error(err);
 		fill(app, 
@@ -275,11 +273,15 @@ async function render() {
 	}
 }
 
-window.addEventListener("hashchange", render);
-window.addEventListener("beforeunload", (event) => {
-	if (leaveGuard?.()) {
-		event.preventDefault();
-		event.returnValue = "";
-	}
-});
-render();
+if (!online) {
+	window.addEventListener("hashchange", render);
+	window.addEventListener("beforeunload", (event) => {
+		if (leaveGuard?.()) {
+			event.preventDefault();
+			event.returnValue = "";
+		}
+	});
+	// Tells the Mac app a window is open, so clicking its icon shows this one instead of opening another.
+	if (window.top === window && !window.opener) new EventSource("/api/presence");
+	render();
+}

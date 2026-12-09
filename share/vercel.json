@@ -8,6 +8,10 @@
 			"destination": "/api/watch?slug=:slug"
 		},
 		{
+			"source": "/e/:slug",
+			"destination": "/api/open?slug=:slug"
+		},
+		{
 			"source": "/media/:path*",
 			"destination": "https://clhoxi95anwsthfa.public.blob.vercel-storage.com/v/:path*"
 		}
@@ -35,15 +39,11 @@
 			"headers": [
 				{
 					"key": "Vercel-CDN-Cache-Control",
-					"value": "max-age=300"
+					"value": "no-store"
 				},
 				{
 					"key": "CDN-Cache-Control",
-					"value": "max-age=300"
-				},
-				{
-					"key": "Cache-Control",
-					"value": "public, max-age=300"
+					"value": "no-store"
 				}
 			]
 		}

@@ -1,2 +1,9 @@
 .vercel
 .env*
+
+# Copied from the app by scripts/build-share.sh
+public/app.js
+public/editor.js
+public/app.css
+public/icon.svg
+public/lib/

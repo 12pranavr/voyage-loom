@@ -721,3 +721,11 @@ html { background: #f5f5f2; }
 .check-row .check-text { flex: 1 1 240px; }
 .group .row > p { flex: 1 1 0; min-width: 0; }
 .swatches, .bg-row { flex-wrap: wrap; }
+
+/* notice bar in the editor: the owner's note online, or "your editor made changes" in the app */
+.ed-notice { display: flex; align-items: center; gap: 12px; flex: none; margin: 0 10px 10px; padding: 9px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); font-size: 13.5px; }
+.ed-notice[hidden] { display: none; }
+.ed-notice strong { flex: none; white-space: nowrap; }
+.ed-notice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ed-notice .btn { flex: none; }
+.ed-brand { padding: 0 6px 0 2px; margin: 0; flex: none; }

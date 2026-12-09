@@ -1,6 +1,7 @@
 // Voyage Loom.app: a small Mac app that starts the local engine (server.mjs)
 // if it is not already running, and opens Voyage Loom in its own window.
-// Clicking the Dock icon again brings the window back. Quitting stops the engine.
+// Clicking the Dock icon again shows the window that is already open; a new window
+// is opened only when there is none. Quitting stops the engine.
 
 import AppKit
 
@@ -18,14 +19,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			if !self.isRunning() {
 				guard self.startServer() else { return }
 			}
-			DispatchQueue.main.async { self.openWindow() }
+			DispatchQueue.main.async { self.showWindow() }
 		}
 	}
 
 	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-		openWindow()
+		showWindow()
 		return true
 	}
+
+	var chrome: NSRunningApplication? {
+		NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first
+	}
+
+	// Asks Chrome to bring the Voyage Loom window to the front.
+	// Returns "found" or "none", or nil when macOS has not allowed this app to talk to Chrome.
+	func raiseExistingWindow() -> String? {
+		guard chrome != nil else { return "none" }
+		let source = """
+		tell application "Google Chrome"
+			repeat with w in windows
+				try
+					if (URL of active tab of w) starts with "\(appURL)" then
+						if minimized of w then set minimized of w to false
+						set index of w to 1
+						activate
+						return "found"
+					end if
+				end try
+			end repeat
+		end tell
+		return "none"
+		"""
+		var error: NSDictionary?
+		let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+		if error != nil { return nil }
+		return result?.stringValue
+	}
+
+	// How many Voyage Loom windows the engine can see right now (each open window keeps a line to it).
+	func openWindowCount() -> Int {
+		guard let url = URL(string: "\(appURL)/api/windows") else { return 0 }
+		var request = URLRequest(url: url)
+		request.timeoutInterval = 1.5
+		let done = DispatchSemaphore(value: 0)
+		var count = 0
+		URLSession.shared.dataTask(with: request) { data, _, _ in
+			if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+				count = json["open"] as? Int ?? 0
+			}
+			done.signal()
+		}.resume()
+		_ = done.wait(timeout: .now() + 2.5)
+		return count
+	}
+
+	// One window only: show the one that is open, and open a new one only when there is none.
+	@objc func showWindow() {
+		if raiseExistingWindow() == "found" { return }
+		if openWindowCount() > 0, let chrome = chrome {
+			if #available(macOS 14.0, *) {
+				NSApp.yieldActivation(to: chrome)
+				chrome.activate()
+			} else {
+				chrome.activate(options: [.activateIgnoringOtherApps])
+			}
+			return
+		}
+		openWindow()
+	}
+
+	@objc func newWindow() { openWindow() }
 
 	func applicationWillTerminate(_ notification: Notification) {
 		guard let server = server, server.isRunning else { return }
@@ -128,16 +192,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		}
 	}
 
-	@objc func showWindow() { openWindow() }
-
 	func buildMenu() {
 		let main = NSMenu()
 		let appItem = NSMenuItem()
 		main.addItem(appItem)
 		let menu = NSMenu()
-		let openItem = NSMenuItem(title: "Open Voyage Loom", action: #selector(showWindow), keyEquivalent: "o")
+		let openItem = NSMenuItem(title: "Show Voyage Loom", action: #selector(showWindow), keyEquivalent: "o")
 		openItem.target = self
 		menu.addItem(openItem)
+		let newItem = NSMenuItem(title: "Open Another Window", action: #selector(newWindow), keyEquivalent: "n")
+		newItem.target = self
+		menu.addItem(newItem)
 		menu.addItem(.separator())
 		menu.addItem(NSMenuItem(title: "Quit Voyage Loom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 		appItem.submenu = menu

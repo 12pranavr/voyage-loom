@@ -5,7 +5,9 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 ## Use it
 
 1. Open **Voyage Loom.app** (in this folder; drag it to the Dock once). It starts everything itself and
-   opens Voyage Loom in its own window. Quit it from the Dock like any app.
+   opens Voyage Loom in its own window. Clicking the icon again shows that window instead of opening
+   another (the first time, macOS asks whether Voyage Loom may control Google Chrome: allow it, that
+   is how the window is brought to the front). Quit it from the Dock like any app.
    If the app is missing, build it with `./scripts/build-app.sh` (needs Xcode), or double-click
    **Start Voyage Loom.command** as a fallback.
 2. Press **New recording** and pick your camera and microphone. The preview shows how the video
@@ -44,9 +46,11 @@ Sharing is optional and nothing is uploaded until you press **Share**. There are
   your own link, and a background colour or picture. Viewers can leave comments, which you can read and
   delete from the Share dialog. There is no Download button unless you switch it on. Page changes go
   live without uploading the video again.
-- **Raw, for an editor:** the original screen, camera and microphone files plus your edit, as one
-  package. The other person presses **Import** in their Voyage Loom and pastes the link, or downloads
-  the zip and uses the files in any editor.
+- **For an editor:** a link that opens this full editor in the other person's browser, with your
+  screen, camera and sound and the edit as it is now. Nothing to install. What they change is saved
+  online; the next time you open the recording you see "Your editor made changes" and can load their
+  edit, then export the final video from the originals. The original files are in the same link too:
+  **Import** in another Voyage Loom, or download the zip for any other editor.
 
 Videos go to a Vercel Blob store and play from a small site (the `share/` folder) at links that are
 not listed anywhere. Each client video is uploaded as 720p, 1080p and (when the export is larger) a
@@ -59,7 +63,8 @@ To connect a fresh copy of this app to your own Vercel account:
 
 1. `cd share && vercel link` and create a project, then `vercel blob create-store <name> --access public --yes`.
 2. Add `BLOB_BASE` (the store's public address) to the project's environment variables, put the same
-   address in the `/media` line of `share/vercel.json`, and run `vercel deploy --prod`.
+   address in the `/media` line of `share/vercel.json`, and run `npm run share:deploy` from the app
+   folder (it copies the editor into the share site, then deploys it).
 3. In the app folder, create a file named `.env` with `SHARE_URL=https://<your-project>.vercel.app` and
    `BLOB_READ_WRITE_TOKEN=<the store's token>`. This file is never committed.
 
