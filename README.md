@@ -1,0 +1,40 @@
+# Voyage Loom
+
+Your own screen recorder and editor. No time limit, and every recording stays on this Mac.
+
+## Use it
+
+1. Double-click **Start Voyage Loom.command**. It opens in Chrome at http://localhost:4747.
+2. Press **New recording**, pick your camera and microphone, and press **Start recording**.
+3. Chrome asks what to share. Pick your screen or a window.
+4. To finish, come back to the Voyage Loom tab and press **Stop and edit** (or use Chrome's "Stop sharing" button).
+5. In the editor, drag across the timeline to select a range (hold Shift to add more ranges, or press
+   **I** and **O** to mark a start and an end). Then press **1**, **2** or **3** to show
+   "Screen + me", "Me full screen" or "Screen only" there, or **Delete** to cut it.
+   With nothing selected, 1 / 2 / 3 switch the layout from the playhead onwards.
+6. Press **Export video** to get an MP4.
+
+To shut it down, double-click **Stop Voyage Loom.command**.
+
+## Where things are
+
+| Folder | What is in it |
+| --- | --- |
+| `Recordings/` | One folder per recording: screen, camera and sound as separate files, plus your edit. |
+| `Exports/` | Finished MP4 files. |
+| everything else | The app itself. |
+
+Deleting a recording in the app moves its folder to the Trash, so it can be put back.
+
+## Editor shortcuts
+
+| Key | Does |
+| --- | --- |
+| Space | Play or pause |
+| Drag on the timeline | Select a range (Shift adds another) |
+| I / O | Mark the start / end of a range at the playhead |
+| 1 / 2 / 3 | Screen + me / Me full screen / Screen only, for the selection or from the playhead |
+| Delete | Cut the selection (or the part under the playhead), or bring it back |
+| Esc | Clear the selection |
+| Left / Right | Move 1 second (Shift: 5 seconds, Option: 1 frame) |
+| Cmd+Z / Shift+Cmd+Z | Undo / redo |

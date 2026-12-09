@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Voyage Loom</title>
+		<link rel="icon" href="/icon.svg" />
+		<link rel="stylesheet" href="/app.css" />
+	</head>
+	<body>
+		<header class="topbar">
+			<a class="brand" href="/" style="color: inherit; text-decoration: none">
+				<img src="/icon.svg" alt="" /><span>Voyage Loom</span>
+			</a>
+		</header>
+		<main class="watch">
+			<video id="player" controls playsinline></video>
+			<div class="watch-head">
+				<h1 id="title"></h1>
+				<div class="spacer"></div>
+				<a class="btn" id="download">Download MP4</a>
+			</div>
+			<p class="muted" id="meta"></p>
+		</main>
+		<script type="module">
+			const id = location.pathname.split("/").filter(Boolean)[1];
+			const res = await fetch(`/api/recordings/${encodeURIComponent(id)}`);
+			const project = await res.json();
+			const title = document.getElementById("title");
+			if (!res.ok || !project.lastExport) {
+				title.textContent = "No exported video yet";
+				document.getElementById("meta").textContent =
+					"Open this recording in the editor and press Export video.";
+				document.getElementById("player").remove();
+				document.getElementById("download").remove();
+			} else {
+				title.textContent = project.name;
+				document.title = `${project.name} · Voyage Loom`;
+				document.getElementById("player").src = `/exports/${id}`;
+				document.getElementById("download").href = `/exports/${id}?download`;
+				document.getElementById("meta").textContent =
+					`Exported ${new Date(project.lastExport.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} · ${project.lastExport.width} x ${project.lastExport.height}`;
+			}
+		</script>
+	</body>
+</html>

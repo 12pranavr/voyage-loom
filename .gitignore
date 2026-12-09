@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Your recordings and exports stay on this Mac, never in the repo
+Recordings/*
+Exports/*
+!Recordings/.gitkeep
+!Exports/.gitkeep
+
+# Local runtime files
+.voyage-loom.log
+.DS_Store
+.env
+.env.*
+.vercel

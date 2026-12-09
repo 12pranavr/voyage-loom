@@ -1,0 +1,660 @@
+// Voyage Loom: local server. Stores recordings on disk, serves the app,
+// and runs ffmpeg for clean-up and MP4 export. Listens on this Mac only.
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import ffmpegPath from "ffmpeg-static";
+import {
+	FPS,
+	cleanSegments,
+	defaultEdit,
+	outputTimeline,
+} from "./lib/layout.mjs";
+import { planExport } from "./lib/render.mjs";
+
+const argv = process.argv.slice(2);
+const arg = (name) => {
+	const i = argv.indexOf(`--${name}`);
+	return i >= 0 ? argv[i + 1] : undefined;
+};
+
+const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(arg("port") || process.env.PORT || 4747);
+const DATA_DIR = path.resolve(arg("data") || process.env.VOYAGE_LOOM_DATA || APP_DIR);
+const REC_DIR = path.join(DATA_DIR, "Recordings");
+const EXP_DIR = path.join(DATA_DIR, "Exports");
+const PUBLIC_DIR = path.join(APP_DIR, "public");
+const TRACKS = ["screen", "camera", "mic", "system"];
+const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
+
+const MIME = {
+	".html": "text/html; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".json": "application/json",
+	".mp4": "video/mp4",
+	".webm": "video/webm",
+	".m4a": "audio/mp4",
+};
+
+let videoEncoder = "libx264";
+const jobs = new Map();
+
+class HttpError extends Error {
+	constructor(status, message) {
+		super(message);
+		this.status = status;
+	}
+}
+
+// ---------- ffmpeg helpers ----------
+
+function runFfmpeg(args, onStdout) {
+	return new Promise((resolve) => {
+		const child = spawn(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+		let stderr = "";
+		child.stdout.on("data", (d) => onStdout?.(d.toString()));
+		child.stderr.on("data", (d) => {
+			stderr = (stderr + d.toString()).slice(-20000);
+		});
+		child.on("error", (err) => resolve({ code: -1, stderr: String(err) }));
+		child.on("close", (code) => resolve({ code, stderr }));
+	});
+}
+
+async function probe(file) {
+	const { stderr } = await runFfmpeg(["-hide_banner", "-i", file]);
+	const info = { duration: 0, video: null, audio: null };
+	const d = stderr.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
+	if (d) info.duration = Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]);
+	const v = stderr.match(/Stream #[^\n]*Video: (\w+)[^\n]*?[ ,](\d{2,5})x(\d{2,5})/);
+	if (v) info.video = { codec: v[1], width: Number(v[2]), height: Number(v[3]) };
+	const a = stderr.match(/Stream #[^\n]*Audio: (\w+)/);
+	if (a) info.audio = { codec: a[1] };
+	return info;
+}
+
+async function detectEncoder() {
+	const result = await runFfmpeg([
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=320x240:r=30:d=0.2",
+		"-c:v", "h264_videotoolbox", "-f", "null", "-",
+	]);
+	videoEncoder = result.code === 0 ? "h264_videotoolbox" : "libx264";
+}
+
+// ---------- storage ----------
+
+const validId = (id) => /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/.test(id);
+const recDir = (id) => {
+	if (!validId(id)) throw new HttpError(400, "Bad recording id");
+	return path.join(REC_DIR, id);
+};
+
+async function loadProject(id) {
+	try {
+		return JSON.parse(await fsp.readFile(path.join(recDir(id), "project.json"), "utf8"));
+	} catch (err) {
+		if (err instanceof HttpError) throw err;
+		throw new HttpError(404, "Recording not found");
+	}
+}
+
+async function saveProject(project) {
+	const file = path.join(recDir(project.id), "project.json");
+	const tmp = `${file}.tmp`;
+	await fsp.writeFile(tmp, JSON.stringify(project, null, "\t"));
+	await fsp.rename(tmp, file);
+}
+
+function newId() {
+	const d = new Date();
+	const p = (v) => String(v).padStart(2, "0");
+	const base = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+	let id = base;
+	let i = 2;
+	while (fs.existsSync(path.join(REC_DIR, id))) id = `${base}_${i++}`;
+	return id;
+}
+
+function summary(p) {
+	return {
+		id: p.id,
+		name: p.name,
+		createdAt: p.createdAt,
+		status: p.status,
+		duration: p.duration || 0,
+		tracks: Object.keys(p.tracks || {}),
+		thumb: p.thumb ? `/media/${p.id}/${p.thumb}` : null,
+		exported: p.lastExport
+			? { name: p.lastExport.name, at: p.lastExport.at, duration: p.lastExport.duration }
+			: null,
+	};
+}
+
+// For a recording that never finished: how much was saved, and how long ago.
+async function unfinishedInfo(id) {
+	let bytes = 0;
+	let lastWrite = 0;
+	for (const track of TRACKS) {
+		const stat = await fsp.stat(path.join(REC_DIR, id, `${track}.raw`)).catch(() => null);
+		if (!stat) continue;
+		bytes += stat.size;
+		lastWrite = Math.max(lastWrite, stat.mtimeMs);
+	}
+	return { bytes, idleSeconds: lastWrite ? Math.round((Date.now() - lastWrite) / 1000) : null };
+}
+
+async function listProjects() {
+	const out = [];
+	for (const entry of await fsp.readdir(REC_DIR, { withFileTypes: true })) {
+		if (!entry.isDirectory() || !validId(entry.name)) continue;
+		try {
+			const project = await loadProject(entry.name);
+			const item = summary(project);
+			if (project.status !== "ready") item.unfinished = await unfinishedInfo(project.id);
+			out.push(item);
+		} catch {
+			// A folder without a readable project file is skipped, not deleted.
+		}
+	}
+	return out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+// ---------- recording ----------
+
+async function createRecording(body) {
+	const requested = Object.keys(body.tracks || {}).filter((t) => TRACKS.includes(t));
+	if (!requested.length) throw new HttpError(400, "Pick at least one thing to record");
+	const id = newId();
+	await fsp.mkdir(path.join(REC_DIR, id), { recursive: true });
+	const project = {
+		version: 1,
+		id,
+		name: String(body.name || "").trim() || defaultName(),
+		createdAt: new Date().toISOString(),
+		status: "recording",
+		raw: Object.fromEntries(
+			requested.map((t) => [t, { mime: String(body.tracks[t].mime || ""), next: 0 }]),
+		),
+		tracks: {},
+	};
+	await saveProject(project);
+	return project;
+}
+
+function defaultName() {
+	return `Recording ${new Date().toLocaleString("en-GB", {
+		day: "numeric",
+		month: "short",
+		hour: "2-digit",
+		minute: "2-digit",
+	})}`;
+}
+
+const chunkLocks = new Map();
+
+async function appendChunk(id, track, seq, req) {
+	if (!TRACKS.includes(track)) throw new HttpError(400, "Unknown track");
+	const dir = recDir(id);
+	// One writer per recording, so tracks never overwrite each other's progress.
+	const key = id;
+	const previous = chunkLocks.get(key) || Promise.resolve();
+	const run = previous.catch(() => {}).then(async () => {
+		const project = await loadProject(id);
+		const raw = project.raw?.[track];
+		if (!raw) throw new HttpError(400, "Track was not announced");
+		if (seq < raw.next) return; // A retried chunk that already landed.
+		if (seq > raw.next) throw new HttpError(409, "Chunk out of order");
+		await pipeline(req, fs.createWriteStream(path.join(dir, `${track}.raw`), { flags: "a" }));
+		const fresh = await loadProject(id);
+		fresh.raw[track].next = seq + 1;
+		await saveProject(fresh);
+	});
+	chunkLocks.set(key, run);
+	try {
+		await run;
+	} finally {
+		if (chunkLocks.get(key) === run) chunkLocks.delete(key);
+	}
+}
+
+// Rewrites the browser's streaming file into a normal, seekable file.
+async function tidyTrack(dir, track) {
+	const rawFile = path.join(dir, `${track}.raw`);
+	const stat = await fsp.stat(rawFile).catch(() => null);
+	if (!stat || stat.size < 200) return null;
+	const info = await probe(rawFile);
+	const isVideo = track === "screen" || track === "camera";
+	if (isVideo && !info.video) return null;
+	if (!isVideo && !info.audio) return null;
+
+	const attempts = [];
+	if (isVideo) {
+		const ext = info.video.codec === "h264" ? "mp4" : "webm";
+		attempts.push({
+			file: `${track}.${ext}`,
+			args: ["-map", "0:v:0", "-c", "copy", ...(ext === "mp4" ? ["-movflags", "+faststart"] : [])],
+		});
+		attempts.push({
+			file: `${track}.mp4`,
+			args: [
+				"-map", "0:v:0", "-fps_mode", "cfr", "-r", String(FPS),
+				...(videoEncoder === "h264_videotoolbox"
+					? ["-c:v", "h264_videotoolbox", "-b:v", "12M", "-allow_sw", "1"]
+					: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]),
+				"-pix_fmt", "yuv420p", "-movflags", "+faststart",
+			],
+		});
+	} else {
+		const ext = info.audio.codec === "aac" ? "m4a" : "webm";
+		attempts.push({ file: `${track}.${ext}`, args: ["-map", "0:a:0", "-c", "copy"] });
+		attempts.push({ file: `${track}.m4a`, args: ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"] });
+	}
+
+	for (const attempt of attempts) {
+		const out = path.join(dir, attempt.file);
+		const result = await runFfmpeg([
+			"-y", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts",
+			"-i", rawFile, ...attempt.args, out,
+		]);
+		if (result.code !== 0) {
+			await fsp.rm(out, { force: true });
+			continue;
+		}
+		const done = await probe(out);
+		if (isVideo ? !done.video : !done.audio) continue;
+		await fsp.rm(rawFile, { force: true });
+		return {
+			file: attempt.file,
+			duration: done.duration,
+			...(isVideo ? { width: done.video.width, height: done.video.height, codec: done.video.codec } : { codec: done.audio.codec }),
+		};
+	}
+	return null;
+}
+
+async function finalizeRecording(id, body) {
+	const dir = recDir(id);
+	const project = await loadProject(id);
+	if (project.status === "ready") return project;
+	const tracks = {};
+	for (const track of TRACKS) {
+		const tidy = await tidyTrack(dir, track);
+		if (!tidy) continue;
+		const offset = Math.max(0, Math.min(5, Number(body.offsets?.[track]) || 0));
+		tracks[track] = { ...tidy, offset: Math.round(offset * 1000) / 1000 };
+	}
+	if (!tracks.screen && !tracks.camera) {
+		project.status = "failed";
+		await saveProject(project);
+		throw new HttpError(422, "No video was captured, so there is nothing to save.");
+	}
+	const measured = Math.max(
+		...Object.values(tracks).map((t) => (t.duration || 0) + t.offset),
+	);
+	const duration = Math.floor(measured * FPS) / FPS;
+	if (duration < 0.5) {
+		project.status = "failed";
+		await saveProject(project);
+		throw new HttpError(422, "The recording was too short to save.");
+	}
+
+	const thumbSource = tracks.screen || tracks.camera;
+	const thumb = await runFfmpeg([
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-ss", String(Math.min(1, duration / 2)),
+		"-i", path.join(dir, thumbSource.file),
+		"-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4",
+		path.join(dir, "thumb.jpg"),
+	]);
+
+	if (typeof body.name === "string" && body.name.trim()) project.name = body.name.trim();
+	project.tracks = tracks;
+	project.duration = duration;
+	project.thumb = thumb.code === 0 ? "thumb.jpg" : null;
+	project.status = "ready";
+	project.edit = defaultEdit(
+		tracks,
+		duration,
+		Array.isArray(body.markers) ? body.markers : [],
+		body.bubble && typeof body.bubble === "object" ? body.bubble : {},
+	);
+	delete project.raw;
+	await saveProject(project);
+	makeFilmstrip(id).catch(() => {});
+	return project;
+}
+
+// A strip of small frames across the recording, shown behind the timeline.
+const FILM = { count: 40, width: 160, height: 90 };
+const filmstripJobs = new Map();
+
+function makeFilmstrip(id) {
+	if (filmstripJobs.has(id)) return filmstripJobs.get(id);
+	const job = (async () => {
+		const dir = recDir(id);
+		const project = await loadProject(id);
+		const source = project.tracks.screen || project.tracks.camera;
+		const out = path.join(dir, "filmstrip.jpg");
+		if (!source || fs.existsSync(out)) return;
+		const tmp = path.join(dir, "filmstrip.part.jpg");
+		const rate = FILM.count / Math.max(1, project.duration);
+		const result = await runFfmpeg([
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-i", path.join(dir, source.file),
+			"-vf", `fps=${rate.toFixed(6)}:start_time=0,scale=${FILM.width}:${FILM.height}:force_original_aspect_ratio=increase,crop=${FILM.width}:${FILM.height},tile=${FILM.count}x1`,
+			"-frames:v", "1", "-q:v", "5", "-f", "image2", "-update", "1", tmp,
+		]);
+		if (result.code === 0) await fsp.rename(tmp, out);
+		else await fsp.rm(tmp, { force: true });
+	})().finally(() => filmstripJobs.delete(id));
+	filmstripJobs.set(id, job);
+	return job;
+}
+
+async function updateProject(id, body) {
+	const project = await loadProject(id);
+	if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
+	if (typeof body.name === "string" && body.name.trim()) project.name = body.name.trim().slice(0, 120);
+	if (body.edit && typeof body.edit === "object") {
+		const e = body.edit;
+		project.edit = {
+			...project.edit,
+			...e,
+			segments: cleanSegments(e.segments ?? project.edit.segments, project.duration, project.tracks),
+			bubble: { ...project.edit.bubble, ...(e.bubble || {}) },
+			background: { ...project.edit.background, ...(e.background || {}) },
+			audio: { ...project.edit.audio, ...(e.audio || {}) },
+		};
+	}
+	await saveProject(project);
+	return project;
+}
+
+async function trashRecording(id) {
+	const dir = recDir(id);
+	if (!fs.existsSync(dir)) throw new HttpError(404, "Recording not found");
+	const trash = path.join(os.homedir(), ".Trash");
+	let target = path.join(trash, `Voyage Loom ${id}`);
+	let i = 2;
+	while (fs.existsSync(target)) target = path.join(trash, `Voyage Loom ${id} ${i++}`);
+	await fsp.rename(dir, target);
+}
+
+// ---------- export ----------
+
+function safeFileName(name) {
+	return (
+		name
+			.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+			.replace(/\s+/g, " ")
+			.trim()
+			.slice(0, 100) || "Voyage Loom recording"
+	);
+}
+
+function freeExportPath(name) {
+	const base = safeFileName(name);
+	let file = path.join(EXP_DIR, `${base}.mp4`);
+	let i = 2;
+	while (fs.existsSync(file)) file = path.join(EXP_DIR, `${base} ${i++}.mp4`);
+	return file;
+}
+
+function startExport(project) {
+	for (const job of jobs.values()) {
+		if (job.recording === project.id && job.status === "running") return job;
+	}
+	const job = {
+		id: `job_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+		recording: project.id,
+		status: "running",
+		progress: 0,
+		startedAt: Date.now(),
+	};
+	jobs.set(job.id, job);
+	runExport(project, job).catch((err) => {
+		job.status = "failed";
+		job.error = err.message || String(err);
+	});
+	return job;
+}
+
+async function runExport(project, job) {
+	const dir = recDir(project.id);
+	const cacheDir = path.join(dir, ".cache");
+	await fsp.mkdir(cacheDir, { recursive: true });
+	await fsp.mkdir(EXP_DIR, { recursive: true });
+	const outFile = freeExportPath(project.name);
+	const partFile = path.join(cacheDir, "export.part.mp4");
+	const plan = planExport({ project, dir, cacheDir, outFile: partFile, encoder: videoEncoder });
+
+	for (const args of plan.prep) {
+		const r = await runFfmpeg(args);
+		if (r.code !== 0) throw new Error(`Could not prepare the export.\n${r.stderr.slice(-600)}`);
+	}
+	const result = await runFfmpeg(plan.args, (text) => {
+		const m = [...text.matchAll(/out_time_(?:us|ms)=(\d+)/g)].pop();
+		if (m) job.progress = Math.min(0.99, Number(m[1]) / 1e6 / plan.duration);
+	});
+	if (result.code !== 0) {
+		await fsp.rm(partFile, { force: true });
+		throw new Error(`The export failed.\n${result.stderr.slice(-800)}`);
+	}
+	await fsp.rename(partFile, outFile);
+	await fsp.rm(cacheDir, { recursive: true, force: true });
+
+	const fresh = await loadProject(project.id);
+	fresh.lastExport = {
+		file: outFile,
+		name: path.basename(outFile),
+		at: new Date().toISOString(),
+		duration: plan.duration,
+		width: plan.width,
+		height: plan.height,
+	};
+	await saveProject(fresh);
+	job.progress = 1;
+	job.status = "done";
+	job.file = outFile;
+	job.name = path.basename(outFile);
+	job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10;
+}
+
+// ---------- http ----------
+
+function sendJson(res, status, data) {
+	const body = JSON.stringify(data);
+	res.writeHead(status, {
+		"Content-Type": "application/json",
+		"Content-Length": Buffer.byteLength(body),
+		"Cache-Control": "no-store",
+	});
+	res.end(body);
+}
+
+async function readJson(req) {
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > 4 * 1024 * 1024) throw new HttpError(413, "Request too large");
+		chunks.push(chunk);
+	}
+	if (!chunks.length) return {};
+	try {
+		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	} catch {
+		throw new HttpError(400, "Bad JSON");
+	}
+}
+
+async function sendFile(req, res, file, { download } = {}) {
+	const stat = await fsp.stat(file).catch(() => null);
+	if (!stat?.isFile()) throw new HttpError(404, "File not found");
+	const headers = {
+		"Content-Type": MIME[path.extname(file).toLowerCase()] || "application/octet-stream",
+		"Accept-Ranges": "bytes",
+		"Cache-Control": "no-cache",
+	};
+	if (download) {
+		headers["Content-Disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(download)}`;
+	}
+	const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+	if (range && (range[1] || range[2])) {
+		let start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
+		let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+		end = Math.min(end, stat.size - 1);
+		if (start > end || start >= stat.size) {
+			res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+			return res.end();
+		}
+		res.writeHead(206, {
+			...headers,
+			"Content-Range": `bytes ${start}-${end}/${stat.size}`,
+			"Content-Length": end - start + 1,
+		});
+		if (req.method === "HEAD") return res.end();
+		return pipeline(fs.createReadStream(file, { start, end }), res).catch(() => {});
+	}
+	res.writeHead(200, { ...headers, "Content-Length": stat.size });
+	if (req.method === "HEAD") return res.end();
+	return pipeline(fs.createReadStream(file), res).catch(() => {});
+}
+
+async function route(req, res) {
+	const url = new URL(req.url, `http://${req.headers.host}`);
+	const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+	const method = req.method;
+
+	if (parts[0] === "api") {
+		if (parts[1] === "health") return sendJson(res, 200, { ok: true, app: "voyage-loom" });
+		if (parts[1] === "info") {
+			return sendJson(res, 200, { dataDir: DATA_DIR, recordings: REC_DIR, exports: EXP_DIR, encoder: videoEncoder });
+		}
+		if (parts[1] === "jobs" && parts[2] && method === "GET") {
+			const job = jobs.get(parts[2]);
+			if (!job) throw new HttpError(404, "Export not found");
+			return sendJson(res, 200, job);
+		}
+		if (parts[1] === "open-folder" && method === "POST") {
+			const body = await readJson(req);
+			const target = body.which === "exports" ? EXP_DIR : REC_DIR;
+			spawn("open", [target], { stdio: "ignore" }).unref();
+			return sendJson(res, 200, { ok: true });
+		}
+		if (parts[1] === "recordings") {
+			const id = parts[2];
+			const action = parts[3];
+			if (!id) {
+				if (method === "GET") return sendJson(res, 200, { recordings: await listProjects() });
+				if (method === "POST") {
+					const project = await createRecording(await readJson(req));
+					return sendJson(res, 201, { id: project.id, name: project.name });
+				}
+			} else if (!action) {
+				if (method === "GET") return sendJson(res, 200, await loadProject(id));
+				if (method === "PUT") return sendJson(res, 200, await updateProject(id, await readJson(req)));
+				if (method === "DELETE") {
+					await trashRecording(id);
+					return sendJson(res, 200, { ok: true });
+				}
+			} else if (action === "chunk" && method === "PUT") {
+				const seq = Number(url.searchParams.get("seq"));
+				if (!Number.isInteger(seq) || seq < 0) throw new HttpError(400, "Bad chunk number");
+				await appendChunk(id, parts[4], seq, req);
+				return sendJson(res, 200, { ok: true });
+			} else if (action === "finalize" && method === "POST") {
+				return sendJson(res, 200, await finalizeRecording(id, await readJson(req)));
+			} else if (action === "export" && method === "POST") {
+				const project = await loadProject(id);
+				if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
+				if (!outputTimeline(project.edit.segments).kept.length) {
+					throw new HttpError(422, "Every part is cut, so there is nothing to export.");
+				}
+				return sendJson(res, 202, startExport(project));
+			} else if (action === "reveal" && method === "POST") {
+				const project = await loadProject(id);
+				const body = await readJson(req);
+				const target =
+					body.what === "export" && project.lastExport && fs.existsSync(project.lastExport.file)
+						? project.lastExport.file
+						: path.join(recDir(id), "project.json");
+				spawn("open", ["-R", target], { stdio: "ignore" }).unref();
+				return sendJson(res, 200, { ok: true });
+			}
+		}
+		throw new HttpError(404, "Not found");
+	}
+
+	if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+
+	if (parts[0] === "media" && parts.length === 3) {
+		const project = await loadProject(parts[1]);
+		const allowed = new Set([
+			...Object.values(project.tracks || {}).map((t) => t.file),
+			project.thumb,
+		]);
+		if (parts[2] === "filmstrip.jpg" && project.status === "ready") {
+			await makeFilmstrip(parts[1]);
+			return sendFile(req, res, path.join(recDir(parts[1]), "filmstrip.jpg"));
+		}
+		if (!allowed.has(parts[2])) throw new HttpError(404, "File not found");
+		return sendFile(req, res, path.join(recDir(parts[1]), parts[2]));
+	}
+	if (parts[0] === "exports" && parts.length === 2) {
+		const project = await loadProject(parts[1]);
+		const file = project.lastExport?.file;
+		if (!file || path.dirname(file) !== EXP_DIR) throw new HttpError(404, "No export yet");
+		return sendFile(req, res, file, {
+			download: url.searchParams.has("download") ? project.lastExport.name : undefined,
+		});
+	}
+	if (parts[0] === "lib" && parts[1] === "layout.mjs" && parts.length === 2) {
+		return sendFile(req, res, path.join(APP_DIR, "lib", "layout.mjs"));
+	}
+	if (parts[0] === "watch" && parts.length === 2) {
+		return sendFile(req, res, path.join(PUBLIC_DIR, "watch.html"));
+	}
+	const rel = parts.length ? parts.join("/") : "index.html";
+	const file = path.join(PUBLIC_DIR, rel);
+	if (!file.startsWith(PUBLIC_DIR + path.sep)) throw new HttpError(404, "Not found");
+	return sendFile(req, res, file);
+}
+
+const server = http.createServer(async (req, res) => {
+	try {
+		// Only pages served by this app, on this Mac, may talk to it.
+		if (!ALLOWED_HOSTS.has(req.headers.host || "")) throw new HttpError(403, "Forbidden");
+		const origin = req.headers.origin;
+		if (origin && !ALLOWED_HOSTS.has(origin.replace(/^http:\/\//, ""))) {
+			throw new HttpError(403, "Forbidden");
+		}
+		await route(req, res);
+	} catch (err) {
+		const status = err instanceof HttpError ? err.status : 500;
+		if (status === 500) console.error(err);
+		if (!res.headersSent) sendJson(res, status, { error: err.message || "Something went wrong" });
+		else res.destroy();
+	}
+});
+
+await fsp.mkdir(REC_DIR, { recursive: true });
+await fsp.mkdir(EXP_DIR, { recursive: true });
+await detectEncoder();
+server.listen(PORT, "127.0.0.1", () => {
+	console.log(`Voyage Loom is running at http://localhost:${PORT}`);
+	console.log(`Recordings: ${REC_DIR}`);
+	console.log(`Exports:    ${EXP_DIR}`);
+});

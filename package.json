@@ -1,0 +1,13 @@
+{
+	"name": "voyage-loom",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Voyage Loom: a personal, local screen recorder and editor.",
+	"scripts": {
+		"start": "node server.mjs"
+	},
+	"dependencies": {
+		"ffmpeg-static": "^5.2.0"
+	}
+}
