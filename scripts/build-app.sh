@@ -41,6 +41,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP" 2>/dev/null
+# Signed by its name, not by the exact build, so macOS keeps Screen Recording and other
+# permissions when the app is rebuilt.
+codesign --force --deep --sign - -r='designated => identifier "com.voyagefilmmakers.voyageloom"' "$APP" 2>/dev/null
 rm -rf "$BUILD"
 echo "Built $APP"
