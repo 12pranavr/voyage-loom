@@ -59,7 +59,7 @@ export async function mountLibrary(root, folderId = null) {
 		return `#/record${query ? `?${query}` : ""}`;
 	};
 
-	// Brings in a raw recording another person shared: paste their link, or pick the .zip.
+	// Brings in a recording another person shared for editing: paste their link, or pick the .zip.
 	function openImport() {
 		const link = h("input", { type: "text", placeholder: "https://…/v/…" });
 		const file = h("input", { type: "file", accept: ".zip,application/zip", hidden: true });
@@ -105,7 +105,7 @@ export async function mountLibrary(root, folderId = null) {
 				"div",
 				{ class: "modal-card" },
 				h("h2", {}, "Import a recording"),
-				h("p", { class: "muted" }, "Paste a raw share link from Voyage Loom, or choose the .zip package. It opens in your editor with the screen, camera and sound as separate tracks, and the sender's edit."),
+				h("p", { class: "muted" }, "Paste an editor link from Voyage Loom, or choose the .zip of original files. It opens in your editor with the screen, camera and sound as separate tracks, and the sender's edit."),
 				link,
 				h("div", { class: "btn-row" }, fromLink, fromFile, h("div", { class: "spacer" }), h("button", { class: "btn ghost", onClick: close }, "Cancel")),
 				status,
@@ -173,7 +173,7 @@ export async function mountLibrary(root, folderId = null) {
 					const folder = await newFolder();
 					if (folder) go(`#/folder/${folder.id}`);
 				}),
-				action("import", "Import", "A raw recording someone sent you", openImport),
+				action("import", "Import", "A recording someone shared with you", openImport),
 			),
 			h("div", { class: "section-head" }, h("h2", {}, "Videos"), count),
 			grid,
@@ -386,7 +386,7 @@ export async function mountLibrary(root, folderId = null) {
 					{ class: "card-meta" },
 					folderName ? h("span", { class: "pill folder" }, folderName) : null,
 					rec.shared ? h("span", { class: "pill shared" }, "Shared") : null,
-					rec.rawShared ? h("span", { class: "pill shared" }, "Raw shared") : null,
+					rec.rawShared ? h("span", { class: "pill shared" }, "With an editor") : null,
 					h("span", { class: `pill${rec.exported ? " done" : ""}` }, rec.exported ? "Exported" : "Not exported yet"),
 				),
 				// Length and age are spelled out so "11 minutes ago" is never read as an 11-minute video.
