@@ -59,6 +59,63 @@ export async function mountLibrary(root, folderId = null) {
 		return `#/record${query ? `?${query}` : ""}`;
 	};
 
+	// Brings in a raw recording another person shared: paste their link, or pick the .zip.
+	function openImport() {
+		const link = h("input", { type: "text", placeholder: "https://…/v/…" });
+		const file = h("input", { type: "file", accept: ".zip,application/zip", hidden: true });
+		const status = h("p", { class: "muted small" });
+		const fromLink = h("button", { class: "btn primary" }, "Import from link");
+		const fromFile = h("button", { class: "btn" }, "Choose a .zip file");
+		const close = () => overlay.remove();
+		const busy = (on, message = "") => {
+			fromLink.disabled = on;
+			fromFile.disabled = on;
+			status.textContent = message;
+		};
+		const finish = (rec) => {
+			close();
+			toast(`Imported "${rec.name}"`);
+			go(`#/edit/${rec.id}`);
+		};
+		fromLink.addEventListener("click", async () => {
+			if (!link.value.trim()) return link.focus();
+			busy(true, "Downloading and importing. Large recordings take a while…");
+			try {
+				finish(await api("/api/import/link", { method: "POST", json: { url: link.value.trim() } }));
+			} catch (err) {
+				busy(false, err.message);
+			}
+		});
+		fromFile.addEventListener("click", () => file.click());
+		file.addEventListener("change", async () => {
+			const picked = file.files[0];
+			if (!picked) return;
+			busy(true, `Importing ${picked.name}…`);
+			try {
+				finish(await api("/api/import/zip", { method: "POST", body: picked }));
+			} catch (err) {
+				busy(false, err.message);
+			}
+		});
+		link.addEventListener("keydown", (e) => e.key === "Enter" && fromLink.click());
+		const overlay = h(
+			"div",
+			{ class: "modal", onPointerdown: (e) => e.target === overlay && close() },
+			h(
+				"div",
+				{ class: "modal-card" },
+				h("h2", {}, "Import a recording"),
+				h("p", { class: "muted" }, "Paste a raw share link from Voyage Loom, or choose the .zip package. It opens in your editor with the screen, camera and sound as separate tracks, and the sender's edit."),
+				link,
+				h("div", { class: "btn-row" }, fromLink, fromFile, h("div", { class: "spacer" }), h("button", { class: "btn ghost", onClick: close }, "Cancel")),
+				status,
+				file,
+			),
+		);
+		document.body.append(overlay);
+		link.focus();
+	}
+
 	async function renameCurrent() {
 		const name = await askText({ title: "Rename folder", value: current.name, confirm: "Rename" });
 		if (!name || name === current.name) return;
@@ -116,7 +173,7 @@ export async function mountLibrary(root, folderId = null) {
 					const folder = await newFolder();
 					if (folder) go(`#/folder/${folder.id}`);
 				}),
-				action("film", "Exports folder", "Your finished MP4 files", openFolder("exports")),
+				action("import", "Import", "A raw recording someone sent you", openImport),
 			),
 			h("div", { class: "section-head" }, h("h2", {}, "Videos"), count),
 			grid,
@@ -329,6 +386,7 @@ export async function mountLibrary(root, folderId = null) {
 					{ class: "card-meta" },
 					folderName ? h("span", { class: "pill folder" }, folderName) : null,
 					rec.shared ? h("span", { class: "pill shared" }, "Shared") : null,
+					rec.rawShared ? h("span", { class: "pill shared" }, "Raw shared") : null,
 					h("span", { class: `pill${rec.exported ? " done" : ""}` }, rec.exported ? "Exported" : "Not exported yet"),
 				),
 				// Length and age are spelled out so "11 minutes ago" is never read as an 11-minute video.

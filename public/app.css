@@ -669,3 +669,28 @@ html { background: #f5f5f2; }
 .fact { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .fact .ico { width: 15px; height: 15px; color: var(--muted); }
 .fact strong { font-weight: 650; }
+
+/* ---------- share dialog ---------- */
+.modal-card.wide { width: min(760px, 94vw); max-height: 92vh; overflow-y: auto; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; }
+.modal-head h2 { margin: 0; }
+.share-tabs { padding: 4px; border: 0; border-radius: 12px; background: var(--panel-2); }
+.share-tabs .tab.active { background: var(--panel); box-shadow: 0 1px 3px rgba(20, 20, 20, 0.14); }
+.tab-dot { display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: #2f6fed; vertical-align: middle; }
+.share-panel { display: flex; flex-direction: column; gap: 14px; }
+.share-panel p { margin: 0; }
+.link-row { display: flex; gap: 8px; align-items: center; }
+.link-row .link-field { flex: 1; min-width: 0; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.form-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.form-field textarea { min-height: 78px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; resize: vertical; }
+.form-field textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bg-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bg-swatch { width: 44px; height: 32px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; padding: 0; background-size: cover; background-position: center; color: var(--muted); font-size: 18px; }
+.bg-swatch.active { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bg-swatch.picture { background-color: var(--panel-2); border-style: dashed; }
+.owner-comments { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; background: var(--panel-2); max-height: 220px; overflow-y: auto; }
+.owner-comment { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 9px; background: var(--panel); }
+.owner-comment p { margin: 2px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }

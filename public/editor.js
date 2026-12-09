@@ -1226,85 +1226,56 @@ export async function mountEditor(root, id) {
 	}
 	exportBtn.addEventListener("click", openExport);
 
-	// ---------- share link ----------
+	// ---------- sharing: a client page, or the raw recording for another editor ----------
 	const shareBtn = h("button", { class: "btn" }, "Share");
+	let rawShare = project.rawShare || null;
+	let sharePage = project.sharePage || null;
+	let shareTab = "client";
+	const hasBgFile = { value: false };
+
+	function markShareButton() {
+		shareBtn.textContent = share || rawShare ? "Shared" : "Share";
+		shareBtn.classList.toggle("shared", !!(share || rawShare));
+	}
 
 	async function refreshMeta() {
 		const fresh = await api(`/api/recordings/${id}`);
 		lastExport = fresh.lastExport || null;
 		share = fresh.share || null;
-		shareBtn.textContent = share ? "Shared" : "Share";
-		shareBtn.classList.toggle("shared", !!share);
+		rawShare = fresh.rawShare || null;
+		sharePage = fresh.sharePage || sharePage;
+		markShareButton();
 	}
 
-	async function copyLink(button) {
+	async function copyText(value, button, label = "Copy link") {
 		try {
-			await navigator.clipboard.writeText(share.url);
+			await navigator.clipboard.writeText(value);
 			button.textContent = "Copied";
-			setTimeout(() => (button.textContent = "Copy link"), 1600);
+			setTimeout(() => (button.textContent = label), 1600);
 		} catch {
 			toast("Could not copy automatically. Select the link and copy it.");
 		}
 	}
 
-	function openShare() {
-		if (!appInfo.shareEnabled) {
-			showModal(
-				h("h2", {}, "Share links are not set up"),
-				h("p", { class: "muted" }, "This Mac has no share site connected yet."),
-				h("button", { class: "btn", onClick: closeModal }, "Close"),
-			);
-			return;
-		}
-		if (!lastExport) {
-			showModal(
-				h("h2", {}, "Export first"),
-				h("p", { class: "muted" }, "A share link plays your finished video, so export it once, then share."),
-				h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: openExport }, "Export video"), h("button", { class: "btn ghost", onClick: closeModal }, "Close")),
-			);
-			return;
-		}
-		if (share) {
-			const outdated = lastExport.at && share.exportAt && lastExport.at !== share.exportAt;
-			const copy = h("button", { class: "btn primary" }, "Copy link");
-			copy.addEventListener("click", () => copyLink(copy));
-			showModal(
-				h("h2", {}, "Anyone with this link can watch"),
-				h("input", { type: "text", class: "link-field", readOnly: true, value: share.url, onFocus: (ev) => ev.target.select() }),
-				outdated
-					? h("p", { class: "muted small" }, "You exported a newer version since sharing. The link still plays the older one until you update it.")
-					: h("p", { class: "muted small" }, `Shared ${new Date(share.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}${share.sources?.length ? ` in ${share.sources.map((x) => x.label).join(" and ")}` : ""}. The link is not listed anywhere; only people you send it to can open it.`),
-				h(
-					"div",
-					{ class: "btn-row" },
-					copy,
-					h("a", { class: "btn", href: share.url, target: "_blank" }, "Open"),
-					h("button", { class: "btn", onClick: runShare }, outdated ? "Update shared video" : "Upload again"),
-					h("div", { class: "spacer" }),
-					h("button", { class: "btn ghost danger-ghost", onClick: stopSharing }, "Stop sharing"),
-				),
-				h("button", { class: "btn ghost", onClick: closeModal }, "Close"),
-			);
-			return;
-		}
-		showModal(
-			h("h2", {}, "Create a share link"),
-			h(
-				"p",
-				{ class: "muted" },
-				`This uploads your exported video (${lastExport.name}) to your Vercel storage and gives you a link. Anyone with the link can watch and download it. Your raw recording stays on this Mac.`,
-			),
-			h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: runShare }, "Upload and create link"), h("button", { class: "btn ghost", onClick: closeModal }, "Cancel")),
+	const linkRow = (url) => {
+		const copy = h("button", { class: "btn primary" }, "Copy link");
+		copy.addEventListener("click", () => copyText(url, copy));
+		return h(
+			"div",
+			{ class: "link-row" },
+			h("input", { type: "text", class: "link-field", readOnly: true, value: url, onFocus: (ev) => ev.target.select() }),
+			copy,
+			h("a", { class: "btn", href: url, target: "_blank" }, "Open"),
 		);
-	}
+	};
 
-	async function runShare() {
+	async function runJob(startPath, json, title) {
 		const bar = h("div", { class: "progress-fill" });
-		const label = h("p", { class: "muted" }, "Starting upload…");
-		showModal(h("h2", {}, "Uploading your video"), h("div", { class: "progress" }, bar), label);
+		const label = h("p", { class: "muted" }, "Starting…");
+		showModal(h("h2", {}, title), h("div", { class: "progress" }, bar), label);
 		try {
 			await flushSave();
-			let job = await api(`/api/recordings/${id}/share`, { method: "POST" });
+			let job = await api(startPath, { method: "POST", json });
 			while (job.status === "running" && !disposed) {
 				bar.style.width = `${Math.round(job.progress * 100)}%`;
 				label.textContent = `${job.stage || "Working"} · ${Math.round(job.progress * 100)}%`;
@@ -1318,27 +1289,244 @@ export async function mountEditor(root, id) {
 			showModal(
 				h("h2", {}, "The upload did not finish"),
 				h("pre", { class: "error-text" }, err.message),
-				h("button", { class: "btn", onClick: closeModal }, "Close"),
+				h("button", { class: "btn", onClick: openShare }, "Back"),
 			);
 		}
 	}
 
-	async function stopSharing() {
-		if (!confirm("Stop sharing this video?\n\nThe link will stop working for everyone and the uploaded copy is deleted. Your recording and export on this Mac are not touched.")) return;
-		try {
-			await api(`/api/recordings/${id}/share`, { method: "DELETE" });
-			await refreshMeta();
-			closeModal();
-			toast("Sharing stopped. The link no longer works.");
-		} catch (err) {
-			toast(err.message, "error");
+	function clientPanel() {
+		if (!lastExport) {
+			return h(
+				"div",
+				{ class: "share-panel" },
+				h("p", { class: "muted" }, "A client page plays your finished video, so export it once, then come back here."),
+				h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: openExport }, "Export video")),
+			);
 		}
+		const page = {
+			title: sharePage?.title || name,
+			byline: sharePage?.byline || "",
+			description: sharePage?.description || "",
+			notesText: sharePage?.notesText || "",
+			ctaLabel: sharePage?.ctaLabel || "",
+			ctaUrl: sharePage?.ctaUrl || "",
+			background: sharePage?.background || "light",
+			allowDownload: !!sharePage?.allowDownload,
+			comments: sharePage ? sharePage.comments !== false : true,
+		};
+		const field = (label, key, { area = false, placeholder = "", hint = "" } = {}) => {
+			const input = h(area ? "textarea" : "input", { ...(area ? {} : { type: "text" }), value: page[key], placeholder, onInput: (e) => (page[key] = e.target.value) });
+			if (area) input.value = page[key];
+			return h("label", { class: "form-field" }, h("span", { class: "form-label" }, label), input, hint ? h("span", { class: "muted small" }, hint) : null);
+		};
+		const backgrounds = h("div", { class: "bg-row" });
+		const bgNote = h("span", { class: "muted small" });
+		const file = h("input", { type: "file", accept: "image/jpeg,image/png", hidden: true });
+		const renderBackgrounds = () => {
+			const options = [["light", "Light", "#f5f5f2"], ["warm", "Warm", "#f3e9dc"], ["dark", "Dark", "#0e0f12"], ["navy", "Navy", "#0d1530"]];
+			backgrounds.replaceChildren(
+				...options.map(([key, label, colour]) =>
+					h("button", { class: `bg-swatch${page.background === key ? " active" : ""}`, title: label, style: `background:${colour}`, onClick: () => { page.background = key; renderBackgrounds(); } }),
+				),
+				h(
+					"button",
+					{
+						class: `bg-swatch picture${page.background === "image" ? " active" : ""}`,
+						title: "Use your own picture",
+						style: hasBgFile.value ? `background-image:url(/media/${id}/${hasBgFile.value}?t=${Date.now()})` : "",
+						onClick: () => (hasBgFile.value ? ((page.background = "image"), renderBackgrounds()) : file.click()),
+					},
+					hasBgFile.value ? "" : "+",
+				),
+				h("button", { class: "btn small ghost", onClick: () => file.click() }, hasBgFile.value ? "Change picture" : "Add a picture"),
+			);
+			bgNote.textContent = page.background === "image" ? "Your picture fills the page behind the video." : "";
+		};
+		file.addEventListener("change", async () => {
+			const picked = file.files[0];
+			if (!picked) return;
+			try {
+				const res = await fetch(`/api/recordings/${id}/share/background`, { method: "PUT", headers: { "Content-Type": picked.type }, body: picked });
+				const data = await res.json();
+				if (!res.ok) throw new Error(data.error);
+				hasBgFile.value = data.file;
+				page.background = "image";
+				renderBackgrounds();
+			} catch (err) {
+				toast(err.message || "That picture could not be used.", "error");
+			}
+		});
+		renderBackgrounds();
+
+		const toggle = (label, key, hint) =>
+			h("label", { class: "row check" }, h("input", { type: "checkbox", checked: page[key], onChange: (e) => (page[key] = e.target.checked) }), h("span", {}, label, hint ? h("span", { class: "muted small" }, ` ${hint}`) : null));
+
+		const commentsBox = h("div", { class: "owner-comments" });
+		const loadComments = async () => {
+			if (!share) return;
+			const { comments } = await api(`/api/recordings/${id}/share/comments`).catch(() => ({ comments: [] }));
+			commentsBox.replaceChildren(
+				h("span", { class: "form-label" }, comments.length ? `Comments from viewers (${comments.length})` : "No comments from viewers yet"),
+				...comments.map((c) =>
+					h(
+						"div",
+						{ class: "owner-comment" },
+						h("div", {}, h("strong", {}, c.name), h("span", { class: "muted small" }, ` ${typeof c.at === "number" ? `at ${formatTime(c.at)} · ` : ""}${new Date(c.time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`), h("p", {}, c.text)),
+						h(
+							"button",
+							{
+								class: "btn small ghost danger-ghost",
+								onClick: async () => {
+									if (!confirm(`Delete this comment from ${c.name}?`)) return;
+									await api(`/api/recordings/${id}/share/comments/${c.id}`, { method: "DELETE" }).catch((err) => toast(err.message, "error"));
+									loadComments();
+								},
+							},
+							"Delete",
+						),
+					),
+				),
+			);
+		};
+		loadComments();
+
+		const savePage = async (button) => {
+			button.disabled = true;
+			try {
+				await api(`/api/recordings/${id}/share/page`, { method: "PUT", json: { page } });
+				await refreshMeta();
+				toast(share ? "Page updated. Viewers see it within a minute." : "Page settings saved.");
+			} catch (err) {
+				toast(err.message, "error");
+			}
+			button.disabled = false;
+		};
+		const saveBtn = h("button", { class: "btn" }, share ? "Save page" : "Save for later");
+		saveBtn.addEventListener("click", () => savePage(saveBtn));
+		const outdated = share && lastExport.at && share.exportAt && lastExport.at !== share.exportAt;
+
+		return h(
+			"div",
+			{ class: "share-panel" },
+			share
+				? [linkRow(share.url), outdated ? h("p", { class: "muted small warn" }, "You exported a newer version since sharing. The link still plays the older one until you upload again.") : null]
+				: h("p", { class: "muted" }, "Make a page for a client: your video with your own title, description and notes. There is no download button unless you switch it on."),
+			h(
+				"div",
+				{ class: "form-grid" },
+				field("Title", "title"),
+				field("Presented by", "byline", { placeholder: "Your name or studio" }),
+			),
+			field("Description", "description", { area: true, placeholder: "What this video is about. Links are clickable." }),
+			field("Notes", "notesText", { area: true, placeholder: "0:45 Pricing\n2:10 Timeline\nReply by Friday", hint: "One per line. Start a line with a time like 0:45 and viewers can click it to jump there." }),
+			h("div", { class: "form-grid" }, field("Button text", "ctaLabel", { placeholder: "Book a call" }), field("Button link", "ctaUrl", { placeholder: "https://…" })),
+			h("div", { class: "form-field" }, h("span", { class: "form-label" }, "Page background"), backgrounds, bgNote, file),
+			toggle("Viewers can leave comments", "comments"),
+			toggle("Show a Download button", "allowDownload", "(off for clients)"),
+			share ? commentsBox : null,
+			h(
+				"div",
+				{ class: "btn-row" },
+				share
+					? [saveBtn, h("button", { class: "btn", onClick: () => runJob(`/api/recordings/${id}/share`, { page }, "Uploading your video") }, outdated ? "Upload new version" : "Upload again")]
+					: [h("button", { class: "btn primary", onClick: () => runJob(`/api/recordings/${id}/share`, { page }, "Uploading your video") }, "Upload and create link"), saveBtn],
+				h("div", { class: "spacer" }),
+				share
+					? h(
+							"button",
+							{
+								class: "btn ghost danger-ghost",
+								onClick: async () => {
+									if (!confirm("Stop sharing this page?\n\nThe link stops working for everyone, and the uploaded video and its comments are deleted. Your recording and export on this Mac are not touched.")) return;
+									try {
+										await api(`/api/recordings/${id}/share`, { method: "DELETE" });
+										await refreshMeta();
+										toast("Sharing stopped. The link no longer works.");
+										openShare();
+									} catch (err) {
+										toast(err.message, "error");
+									}
+								},
+							},
+							"Stop sharing",
+						)
+					: null,
+			),
+		);
+	}
+
+	function rawPanel() {
+		let note = "";
+		const megabytes = rawShare ? Math.round(rawShare.bytes / 1e6) : null;
+		return h(
+			"div",
+			{ class: "share-panel" },
+			rawShare
+				? [linkRow(rawShare.url), h("p", { class: "muted small" }, `Raw package shared ${new Date(rawShare.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}${megabytes ? `, ${megabytes >= 1000 ? `${(megabytes / 1000).toFixed(1)} GB` : `${megabytes} MB`}` : ""}.`)]
+				: h(
+						"p",
+						{ class: "muted" },
+						"Hand the recording to someone else to edit. This uploads the original screen, camera and microphone files plus your edit as one package. Anyone with the link can download it, open it in their Voyage Loom with Import, or use the files in any editor.",
+					),
+			rawShare
+				? null
+				: h("label", { class: "form-field" }, h("span", { class: "form-label" }, "Note for the editor (optional)"), h("textarea", { placeholder: "What you need done", onInput: (e) => (note = e.target.value) })),
+			h(
+				"div",
+				{ class: "btn-row" },
+				h("button", { class: rawShare ? "btn" : "btn primary", onClick: () => runJob(`/api/recordings/${id}/share-raw`, { note }, "Sharing the raw recording") }, rawShare ? "Upload again" : "Upload and create raw link"),
+				h("div", { class: "spacer" }),
+				rawShare
+					? h(
+							"button",
+							{
+								class: "btn ghost danger-ghost",
+								onClick: async () => {
+									if (!confirm("Stop sharing the raw recording?\n\nThe link stops working and the uploaded package is deleted. Nothing on this Mac is touched.")) return;
+									try {
+										await api(`/api/recordings/${id}/share-raw`, { method: "DELETE" });
+										await refreshMeta();
+										toast("Raw link removed.");
+										openShare();
+									} catch (err) {
+										toast(err.message, "error");
+									}
+								},
+							},
+							"Stop sharing",
+						)
+					: null,
+			),
+		);
+	}
+
+	function openShare() {
+		if (!appInfo.shareEnabled) {
+			showModal(
+				h("h2", {}, "Share links are not set up"),
+				h("p", { class: "muted" }, "This Mac has no share site connected yet. The README explains how to connect one."),
+				h("button", { class: "btn", onClick: closeModal }, "Close"),
+			);
+			return;
+		}
+		const tabButton = (key, label) =>
+			h("button", { class: `tab${shareTab === key ? " active" : ""}`, onClick: () => { shareTab = key; openShare(); } }, label, (key === "client" ? share : rawShare) ? h("span", { class: "tab-dot" }) : null);
+		showModal(
+			h("div", { class: "modal-head" }, h("h2", {}, "Share"), h("button", { class: "btn small ghost", onClick: closeModal }, "Close")),
+			h("div", { class: "tabs share-tabs" }, tabButton("client", "For a client"), tabButton("raw", "Raw, for an editor")),
+			shareTab === "client" ? clientPanel() : rawPanel(),
+		);
+		modal.firstChild.classList.add("wide");
 	}
 	shareBtn.addEventListener("click", openShare);
-	if (share) {
-		shareBtn.textContent = "Shared";
-		shareBtn.classList.add("shared");
-	}
+	markShareButton();
+	// Is there already a background picture saved for this recording?
+	fetch(`/media/${id}/share-bg.jpg`, { method: "HEAD" })
+		.then((res) => (res.ok ? "share-bg.jpg" : fetch(`/media/${id}/share-bg.png`, { method: "HEAD" }).then((r) => (r.ok ? "share-bg.png" : false))))
+		.then((found) => {
+			hasBgFile.value = found;
+		})
+		.catch(() => {});
 
 	// ---------- page ----------
 	const nameInput = h("input", {

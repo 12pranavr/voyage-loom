@@ -37,11 +37,21 @@ everything is allowed.
 
 ## Share links
 
-Sharing is optional and nothing is uploaded until you press **Share** on an exported video.
-The video goes to a Vercel Blob store and plays from a small watch site (the `share/` folder),
-at a link that is not listed anywhere. Shared videos play a light 1080p copy by default so they
-do not stutter; if the export is larger, viewers can switch to the sharp version. **Stop sharing** deletes the uploaded copy and the link
-stops working within a couple of minutes. Deleting a shared recording also takes its link down.
+Sharing is optional and nothing is uploaded until you press **Share**. There are two kinds:
+
+- **For a client:** your exported video on a page you design. Set the title, who it is from, a
+  description, notes (start a line with a time like `0:45` and viewers can click it), a button with
+  your own link, and a background colour or picture. Viewers can leave comments, which you can read and
+  delete from the Share dialog. There is no Download button unless you switch it on. Page changes go
+  live without uploading the video again.
+- **Raw, for an editor:** the original screen, camera and microphone files plus your edit, as one
+  package. The other person presses **Import** in their Voyage Loom and pastes the link, or downloads
+  the zip and uses the files in any editor.
+
+Videos go to a Vercel Blob store and play from a small site (the `share/` folder) at links that are
+not listed anywhere. Client videos stream a light 1080p copy by default; if the export is larger,
+viewers can switch to the sharp version. **Stop sharing** deletes what was uploaded, and deleting a
+shared recording takes its links down first.
 
 To connect a fresh copy of this app to your own Vercel account:
 

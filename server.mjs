@@ -17,7 +17,17 @@ import {
 	outputTimeline,
 } from "./lib/layout.mjs";
 import { planExport } from "./lib/render.mjs";
-import { loadShareConfig, publish, unpublish } from "./lib/share.mjs";
+import {
+	cleanPage,
+	deleteComment,
+	loadShareConfig,
+	publish,
+	publishRaw,
+	readComments,
+	unpublish,
+	unpublishRaw,
+	updatePage,
+} from "./lib/share.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (name) => {
@@ -213,6 +223,7 @@ function summary(p) {
 		tracks: Object.keys(p.tracks || {}),
 		thumb: p.thumb ? `/media/${p.id}/${p.thumb}` : null,
 		shared: p.share ? { url: p.share.url, at: p.share.at } : null,
+		rawShared: p.rawShare ? { url: p.rawShare.url, at: p.rawShare.at } : null,
 		exported: p.lastExport
 			? { name: p.lastExport.name, at: p.lastExport.at, duration: p.lastExport.duration }
 			: null,
@@ -599,33 +610,36 @@ async function updateProject(id, body) {
 	if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
 	if (typeof body.name === "string" && body.name.trim()) project.name = body.name.trim().slice(0, 120);
 	if ("folder" in body) project.folder = await validFolder(body.folder);
-	if (body.edit && typeof body.edit === "object") {
-		const e = body.edit;
-		project.edit = {
-			...project.edit,
-			transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : project.edit.transition,
-			output: typeof e.output === "string" ? e.output.slice(0, 20) : project.edit.output,
-			fit: e.fit === "screen" || e.fit === "fixed" ? e.fit : project.edit.fit || "fixed",
-			fps: e.fps === 60 || e.fps === 30 ? e.fps : project.edit.fps || 30,
-			quality: e.quality === "high" || e.quality === "standard" ? e.quality : project.edit.quality || "standard",
-			segments: cleanSegments(e.segments ?? project.edit.segments, project.duration, project.tracks),
-			bubble: { ...project.edit.bubble, ...(e.bubble || {}) },
-			background: { ...project.edit.background, ...(e.background || {}) },
-			audio: { ...project.edit.audio, ...(e.audio || {}) },
-		};
-	}
+	if (body.edit && typeof body.edit === "object") project.edit = mergeEdit(project.edit, body.edit, project.duration, project.tracks);
 	await saveProject(project);
 	return project;
+}
+
+// Takes only the known fields of an incoming edit, on top of the current one.
+function mergeEdit(current, e, duration, tracks) {
+	return {
+		...current,
+		transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : current.transition,
+		output: typeof e.output === "string" ? e.output.slice(0, 20) : current.output,
+		fit: e.fit === "screen" || e.fit === "fixed" ? e.fit : current.fit || "fixed",
+		fps: e.fps === 60 || e.fps === 30 ? e.fps : current.fps || 30,
+		quality: e.quality === "high" || e.quality === "standard" ? e.quality : current.quality || "standard",
+		segments: cleanSegments(e.segments ?? current.segments, duration, tracks),
+		bubble: { ...current.bubble, ...(e.bubble && typeof e.bubble === "object" ? e.bubble : {}) },
+		background: { ...current.background, ...(e.background && typeof e.background === "object" ? e.background : {}) },
+		audio: { ...current.audio, ...(e.audio && typeof e.audio === "object" ? e.audio : {}) },
+	};
 }
 
 async function trashRecording(id) {
 	const dir = recDir(id);
 	if (!fs.existsSync(dir)) throw new HttpError(404, "Recording not found");
 	const project = await loadProject(id).catch(() => null);
-	if (project?.share) {
+	if (project?.share || project?.rawShare) {
 		if (!shareConfig.enabled) throw new HttpError(409, "This recording has a share link, but sharing is not set up on this Mac, so the link cannot be removed.");
 		try {
-			await unpublish({ config: shareConfig, share: project.share });
+			if (project.share) await unpublish({ config: shareConfig, share: project.share });
+			if (project.rawShare) await unpublishRaw({ config: shareConfig, share: project.rawShare });
 		} catch (err) {
 			throw new HttpError(502, `Could not take the share link down, so nothing was deleted. Check your internet and try again. (${err.message})`);
 		}
@@ -810,6 +824,8 @@ async function runShare(project, job) {
 			project,
 			versions,
 			posterFile,
+			backgroundFile: backgroundFile(project.id),
+			page: cleanPage(project.sharePage, project.name),
 			onProgress: (p) => {
 				job.progress = 0.15 + p * 0.85;
 			},
@@ -826,6 +842,221 @@ async function runShare(project, job) {
 	} finally {
 		await fsp.rm(work, { recursive: true, force: true });
 	}
+}
+
+// The picture behind a client page, kept next to the recording until it is uploaded.
+function backgroundFile(id) {
+	const dir = recDir(id);
+	return ["share-bg.jpg", "share-bg.png"].map((name) => path.join(dir, name)).find((file) => fs.existsSync(file)) || null;
+}
+
+async function saveBackground(id, req) {
+	const type = String(req.headers["content-type"] || "");
+	const ext = type.includes("png") ? "png" : type.includes("jpeg") || type.includes("jpg") ? "jpg" : null;
+	if (!ext) throw new HttpError(415, "Use a JPG or PNG picture.");
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > 12 * 1024 * 1024) throw new HttpError(413, "That picture is larger than 12 MB. Use a smaller one.");
+		chunks.push(chunk);
+	}
+	const dir = recDir(id);
+	await fsp.rm(path.join(dir, "share-bg.jpg"), { force: true });
+	await fsp.rm(path.join(dir, "share-bg.png"), { force: true });
+	await fsp.writeFile(path.join(dir, `share-bg.${ext}`), Buffer.concat(chunks));
+	return `share-bg.${ext}`;
+}
+
+// Saves the page settings; if the video is already shared, the live page changes right away.
+async function savePage(id, body) {
+	const project = await loadProject(id);
+	project.sharePage = cleanPage(body.page, project.name);
+	if (project.share) {
+		project.share = await updatePage({ config: shareConfig, project, page: project.sharePage, backgroundFile: backgroundFile(id) });
+	}
+	await saveProject(project);
+	return project;
+}
+
+// ---------- raw hand-over ----------
+
+function runTool(command, args, options = {}) {
+	return new Promise((resolve) => {
+		const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (d) => {
+			stdout = (stdout + d.toString()).slice(-200000);
+		});
+		child.stderr.on("data", (d) => {
+			stderr = (stderr + d.toString()).slice(-20000);
+		});
+		child.on("error", (err) => resolve({ code: -1, stdout, stderr: String(err) }));
+		child.on("close", (code) => resolve({ code, stdout, stderr }));
+	});
+}
+
+const TRACK_NOTES = { screen: "screen recording", camera: "camera", mic: "microphone", system: "computer sound" };
+
+function startRawShare(project, note) {
+	for (const job of jobs.values()) {
+		if (job.recording === project.id && job.kind === "raw" && job.status === "running") return job;
+	}
+	const job = { id: `job_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, kind: "raw", recording: project.id, status: "running", progress: 0, startedAt: Date.now(), stage: "Packing the recording" };
+	jobs.set(job.id, job);
+	runRawShare(project, job, note).catch((err) => {
+		job.status = "failed";
+		job.error = err.message || String(err);
+	});
+	return job;
+}
+
+async function runRawShare(project, job, note) {
+	const dir = recDir(project.id);
+	const work = path.join(dir, ".share-raw");
+	await fsp.rm(work, { recursive: true, force: true });
+	await fsp.mkdir(work, { recursive: true });
+	try {
+		// What travels: the tracks, the edit, and a thumbnail. No local paths, no links.
+		const portable = {
+			voyageLoom: 1,
+			name: project.name,
+			createdAt: project.createdAt,
+			duration: project.duration,
+			tracks: project.tracks,
+			edit: project.edit,
+		};
+		await fsp.writeFile(path.join(work, "project.json"), JSON.stringify(portable, null, "\t"));
+		const names = [...Object.values(project.tracks).map((t) => t.file), project.thumb].filter(Boolean);
+		const files = [];
+		for (const [key, track] of Object.entries(project.tracks)) {
+			files.push({ name: track.file, what: TRACK_NOTES[key] || key, bytes: (await fsp.stat(path.join(dir, track.file))).size });
+		}
+		files.push({ name: "project.json", what: "the edit, for Voyage Loom", bytes: (await fsp.stat(path.join(work, "project.json"))).size });
+		const zipFile = path.join(work, "raw.zip");
+		// -0: no compression (video does not shrink), -j: no folders inside.
+		const zipped = await runTool("/usr/bin/zip", ["-0", "-j", "-q", zipFile, path.join(work, "project.json"), ...names.map((n) => path.join(dir, n))]);
+		if (zipped.code !== 0) throw new Error(`Could not pack the recording.\n${zipped.stderr.slice(-300)}`);
+		job.progress = 0.1;
+		job.stage = "Uploading";
+		const share = await publishRaw({
+			config: shareConfig,
+			project,
+			zipFile,
+			files,
+			note,
+			onProgress: (p) => {
+				job.progress = 0.1 + p * 0.9;
+			},
+		});
+		const fresh = await loadProject(project.id);
+		fresh.rawShare = share;
+		await saveProject(fresh);
+		job.progress = 1;
+		job.status = "done";
+		job.url = share.url;
+		job.megabytes = Math.round(share.bytes / 1e5) / 10;
+	} finally {
+		await fsp.rm(work, { recursive: true, force: true });
+	}
+}
+
+// ---------- import a raw recording ----------
+
+const IMPORT_FILE = /^(?:(?:screen|camera)\.(?:mp4|webm)|(?:mic|system)\.(?:webm|m4a)|project\.json|thumb\.jpg)$/;
+
+async function importZip(zipFile) {
+	const listing = await runTool("/usr/bin/unzip", ["-Z1", zipFile]);
+	if (listing.code !== 0) throw new HttpError(422, "That file is not a Voyage Loom recording package.");
+	const names = listing.stdout.split("\n").map((n) => n.trim()).filter(Boolean);
+	const wanted = names.filter((n) => IMPORT_FILE.test(n));
+	if (!wanted.includes("project.json") || !wanted.some((n) => /^(screen|camera)\./.test(n))) {
+		throw new HttpError(422, "That file is not a Voyage Loom recording package.");
+	}
+	const id = newId();
+	const dir = path.join(REC_DIR, id);
+	await fsp.mkdir(dir, { recursive: true });
+	try {
+		// Only the expected file names are taken out, flat, so nothing can land outside this folder.
+		const unzipped = await runTool("/usr/bin/unzip", ["-j", "-o", "-q", zipFile, ...wanted, "-d", dir]);
+		if (unzipped.code !== 0) throw new HttpError(422, "The package could not be opened.");
+		const source = JSON.parse(await fsp.readFile(path.join(dir, "project.json"), "utf8"));
+		const tracks = {};
+		for (const key of TRACKS) {
+			const file = source.tracks?.[key]?.file;
+			if (typeof file !== "string" || !IMPORT_FILE.test(file) || !file.startsWith(`${key}.`) || !fs.existsSync(path.join(dir, file))) continue;
+			const info = await probe(path.join(dir, file));
+			const isVideo = key === "screen" || key === "camera";
+			if (isVideo ? !info.video : !info.audio) continue;
+			tracks[key] = {
+				file,
+				duration: info.duration,
+				offset: Math.max(0, Math.min(5, Number(source.tracks[key].offset) || 0)),
+				...(isVideo ? { width: info.video.width, height: info.video.height, codec: info.video.codec } : { codec: info.audio.codec }),
+			};
+		}
+		if (!tracks.screen && !tracks.camera) throw new HttpError(422, "The package has no video in it.");
+		const duration = Math.floor(Math.max(...Object.values(tracks).map((t) => t.duration + t.offset)) * FPS) / FPS;
+		const base = defaultEdit(tracks, duration, [], source.edit?.bubble && typeof source.edit.bubble === "object" ? source.edit.bubble : {});
+		const edit = source.edit && typeof source.edit === "object" ? mergeEdit(base, source.edit, duration, tracks) : base;
+		if (!fs.existsSync(path.join(dir, "thumb.jpg"))) {
+			const from = tracks.screen || tracks.camera;
+			await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-ss", String(Math.min(1, duration / 2)), "-i", path.join(dir, from.file), "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", path.join(dir, "thumb.jpg")]);
+		}
+		const project = {
+			version: 1,
+			id,
+			name: `${String(source.name || "Imported recording").slice(0, 110)} (imported)`,
+			createdAt: new Date().toISOString(),
+			folder: null,
+			status: "ready",
+			tracks,
+			duration,
+			thumb: fs.existsSync(path.join(dir, "thumb.jpg")) ? "thumb.jpg" : null,
+			edit,
+			imported: true,
+		};
+		await saveProject(project);
+		makeFilmstrip(id).catch(() => {});
+		return project;
+	} catch (err) {
+		await fsp.rm(dir, { recursive: true, force: true });
+		throw err;
+	}
+}
+
+async function importFromStream(stream) {
+	const tmp = path.join(REC_DIR, `.import-${Date.now().toString(36)}.zip`);
+	try {
+		await pipeline(stream, fs.createWriteStream(tmp));
+		return await importZip(tmp);
+	} finally {
+		await fsp.rm(tmp, { force: true });
+	}
+}
+
+// Takes a raw share link, asks its site where the package is, and imports it.
+async function importFromLink(link) {
+	let url;
+	try {
+		url = new URL(String(link).trim());
+	} catch {
+		throw new HttpError(400, "Paste the full link, starting with https://");
+	}
+	const slug = /^\/v\/([a-z0-9]{16,40})\/?$/.exec(url.pathname)?.[1];
+	if (url.protocol !== "https:" || !slug) throw new HttpError(400, "That does not look like a Voyage Loom share link.");
+	const lookup = await fetch(`${url.origin}/api/meta?slug=${slug}`).catch(() => null);
+	const meta = lookup?.ok ? await lookup.json().catch(() => null) : null;
+	if (!meta?.zip) throw new HttpError(404, "That link is not a raw recording, or it is no longer shared.");
+	const zipUrl = new URL(meta.zip);
+	if (zipUrl.protocol !== "https:" || !zipUrl.hostname.endsWith(".public.blob.vercel-storage.com")) {
+		throw new HttpError(400, "That link points somewhere unexpected, so it was not imported.");
+	}
+	const download = await fetch(zipUrl);
+	if (!download.ok || !download.body) throw new HttpError(502, "The package could not be downloaded. Try again.");
+	const { Readable } = await import("node:stream");
+	return importFromStream(Readable.fromWeb(download.body));
 }
 
 async function stopSharing(id) {
@@ -959,6 +1190,14 @@ async function route(req, res) {
 			}
 			throw new HttpError(404, "Not found");
 		}
+		if (parts[1] === "import" && method === "POST") {
+			if (parts[2] === "link") {
+				const body = await readJson(req);
+				return sendJson(res, 201, summary(await importFromLink(body.url)));
+			}
+			if (parts[2] === "zip") return sendJson(res, 201, summary(await importFromStream(req)));
+			throw new HttpError(404, "Not found");
+		}
 		if (parts[1] === "recordings") {
 			const id = parts[2];
 			const action = parts[3];
@@ -999,9 +1238,62 @@ async function route(req, res) {
 					throw new HttpError(422, "Every part is cut, so there is nothing to export.");
 				}
 				return sendJson(res, 202, startExport(project));
+			} else if (action === "share-raw") {
+				if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
+				const project = await loadProject(id);
+				if (method === "POST") {
+					if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
+					const body = await readJson(req);
+					return sendJson(res, 202, startRawShare(project, body.note));
+				}
+				if (method === "DELETE") {
+					if (project.rawShare) {
+						try {
+							await unpublishRaw({ config: shareConfig, share: project.rawShare });
+						} catch (err) {
+							throw new HttpError(502, `Could not take the link down. Check your internet and try again. (${err.message})`);
+						}
+						delete project.rawShare;
+						await saveProject(project);
+					}
+					return sendJson(res, 200, { ok: true });
+				}
+				throw new HttpError(405, "Method not allowed");
+			} else if (action === "share" && parts[4] === "page" && method === "PUT") {
+				if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
+				try {
+					return sendJson(res, 200, await savePage(id, await readJson(req)));
+				} catch (err) {
+					if (err instanceof HttpError) throw err;
+					throw new HttpError(502, `The page could not be updated. Check your internet and try again. (${err.message})`);
+				}
+			} else if (action === "share" && parts[4] === "background") {
+				await loadProject(id);
+				if (method === "PUT") return sendJson(res, 200, { file: await saveBackground(id, req) });
+				if (method === "DELETE") {
+					await fsp.rm(path.join(recDir(id), "share-bg.jpg"), { force: true });
+					await fsp.rm(path.join(recDir(id), "share-bg.png"), { force: true });
+					return sendJson(res, 200, { ok: true });
+				}
+				throw new HttpError(405, "Method not allowed");
+			} else if (action === "share" && parts[4] === "comments") {
+				const project = await loadProject(id);
+				if (!project.share) return sendJson(res, 200, { comments: [] });
+				if (method === "GET") return sendJson(res, 200, { comments: await readComments({ share: project.share }).catch(() => []) });
+				if (method === "DELETE" && parts[5]) {
+					if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
+					return sendJson(res, 200, { comments: await deleteComment({ config: shareConfig, share: project.share, commentId: parts[5] }) });
+				}
+				throw new HttpError(405, "Method not allowed");
 			} else if (action === "share") {
 				if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
 				if (method === "POST") {
+					const incoming = await readJson(req);
+					if (incoming.page && typeof incoming.page === "object") {
+						const withPage = await loadProject(id);
+						withPage.sharePage = cleanPage(incoming.page, withPage.name);
+						await saveProject(withPage);
+					}
 					const project = await loadProject(id);
 					if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
 					if (!project.lastExport || !fs.existsSync(project.lastExport.file)) {
@@ -1040,6 +1332,8 @@ async function route(req, res) {
 		const allowed = new Set([
 			...Object.values(project.tracks || {}).map((t) => t.file),
 			project.thumb,
+			"share-bg.jpg",
+			"share-bg.png",
 		]);
 		if (parts[2] === "filmstrip.jpg" && project.status === "ready") {
 			await makeFilmstrip(parts[1]);

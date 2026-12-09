@@ -1,7 +1,13 @@
 {
 	"name": "voyage-loom-share",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
-	"description": "Watch pages for videos shared from Voyage Loom."
+	"description": "Watch pages for videos shared from Voyage Loom.",
+	"dependencies": {
+		"@vercel/blob": "^2.9.0"
+	},
+	"overrides": {
+		"zod": "^4.6.6"
+	}
 }
