@@ -44,6 +44,61 @@ export function toast(message, kind = "info") {
 	setTimeout(() => el.remove(), kind === "error" ? 7400 : 3900);
 }
 
+const ICONS = {
+	library: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z"/></svg>',
+	record: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>',
+	camera: '<svg viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="10" rx="2.5"/><path d="M15 11l6-3v8l-6-3z"/></svg>',
+	folder: '<svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2.5h6.5A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17z"/></svg>',
+	film: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4"/></svg>',
+	trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+	search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+	lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+};
+export const icon = (name) => h("span", { class: "ico", html: ICONS[name] || "" });
+
+// The light dashboard frame: sidebar on the left, page on the right.
+export function shell(root, active) {
+	const badge = h("span", { class: "nav-badge", hidden: true });
+	const footer = h("div", { class: "side-card" });
+	const item = (key, label, iconName, onClick, extra) =>
+		h("button", { class: `nav-item${active === key ? " active" : ""}`, onClick }, icon(iconName), h("span", { class: "nav-label" }, label), extra);
+	const openFolder = (which) => () => api("/api/open-folder", { method: "POST", json: { which } }).catch((err) => toast(err.message, "error"));
+	const main = h("div", { class: "shell-main" });
+	root.append(
+		h(
+			"div",
+			{ class: "shell" },
+			h(
+				"aside",
+				{ class: "shell-side" },
+				h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), h("span", {}, "Voyage Loom")),
+				h(
+					"nav",
+					{ class: "nav" },
+					item("library", "My recordings", "library", () => go("#/"), badge),
+					item("record", "New recording", "record", () => go("#/record")),
+					h("div", { class: "nav-title" }, "On this Mac"),
+					item("", "Recordings folder", "folder", openFolder("recordings")),
+					item("", "Exports folder", "film", openFolder("exports")),
+				),
+				h("div", { class: "spacer" }),
+				footer,
+			),
+			main,
+		),
+	);
+	return {
+		main,
+		setCount(n) {
+			badge.hidden = !n;
+			badge.textContent = String(n);
+		},
+		setFooter(...content) {
+			footer.replaceChildren(...content);
+		},
+	};
+}
+
 export function go(hash) {
 	if (location.hash === hash) render();
 	else location.hash = hash;
@@ -67,6 +122,7 @@ async function render() {
 		unmount = null;
 	}
 	leaveGuard = null;
+	document.body.className = parts[0] === "edit" ? "theme-dark" : "theme-light";
 	app.replaceChildren();
 	window.scrollTo(0, 0);
 	try {

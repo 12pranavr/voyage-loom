@@ -1,4 +1,4 @@
-import { api, go, h, setLeaveGuard, toast } from "/app.js";
+import { api, go, h, setLeaveGuard, shell, toast } from "/app.js";
 import { LAYOUTS, formatTime } from "/lib/layout.mjs";
 
 const VIDEO_TYPES = [
@@ -166,7 +166,8 @@ export async function mountRecorder(root, params) {
 	// ---------- elements ----------
 	const preview = h("video", { class: "cam-preview", autoplay: true, muted: true, playsInline: true });
 	const previewWrap = h("div", { class: "cam-wrap" }, preview, h("div", { class: "cam-off" }, "Camera off"));
-	const useScreen = h("input", { type: "checkbox", checked: prefs.get("screen", "1") === "1" });
+	const cameraOnly = params.get("screen") === "0";
+	const useScreen = h("input", { type: "checkbox", checked: !cameraOnly && prefs.get("screen", "1") === "1" });
 	const camSelect = h("select", {});
 	const micSelect = h("select", {});
 	const meterBar = h("div", { class: "meter-fill" });
@@ -204,7 +205,6 @@ export async function mountRecorder(root, params) {
 	const setupOptions = h(
 		"div",
 		{ class: "rec-options" },
-		h("h1", {}, "New recording"),
 		h("label", { class: "row check" }, useScreen, h("span", {}, "Record my screen")),
 		h("label", { class: "row" }, h("span", { class: "label" }, "Camera"), camSelect),
 		h(
@@ -249,14 +249,14 @@ export async function mountRecorder(root, params) {
 	const countdown = h("div", { class: "countdown", hidden: true });
 	const stage = h("div", { class: "rec-setup" }, previewWrap, h("div", { class: "rec-side" }, setupOptions, livePanel));
 
-	root.append(
-		h(
-			"header",
-			{ class: "topbar" },
-			h("button", { class: "btn ghost", onClick: () => go("#/") }, "← Library"),
-			h("div", { class: "spacer" }),
-		),
-		h("main", { class: "page narrow" }, stage, countdown),
+	const frame = shell(root, "record");
+	frame.setFooter(
+		h("div", { class: "side-card-title" }, "No time limit"),
+		h("p", {}, "Record as long as you like. Everything is saved to your Voyage Loom folder as you go."),
+	);
+	frame.main.append(
+		h("header", { class: "main-head" }, h("h1", {}, "New recording")),
+		h("main", { class: "page narrow" }, h("div", { class: "panel" }, stage, countdown)),
 	);
 
 	// ---------- devices ----------
@@ -366,7 +366,9 @@ export async function mountRecorder(root, params) {
 		prefs.set("mic", micSelect.value);
 		openMic();
 	});
-	useScreen.addEventListener("change", () => prefs.set("screen", useScreen.checked ? "1" : "0"));
+	useScreen.addEventListener("change", () => {
+		if (!cameraOnly) prefs.set("screen", useScreen.checked ? "1" : "0");
+	});
 
 	// ---------- floating window (stays on top of other apps) ----------
 	async function openFloat() {
