@@ -4,7 +4,10 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 
 ## Use it
 
-1. Double-click **Start Voyage Loom.command**. It opens in Chrome at http://localhost:4747.
+1. Open **Voyage Loom.app** (in this folder; drag it to the Dock once). It starts everything itself and
+   opens Voyage Loom in its own window. Quit it from the Dock like any app.
+   If the app is missing, build it with `./scripts/build-app.sh` (needs Xcode), or double-click
+   **Start Voyage Loom.command** as a fallback.
 2. Press **New recording** and pick your camera and microphone. The preview shows how the video
    will look: drag the bubble where you want it, set its size and shape, or switch it off.
    Choose a folder to save into if you like, then press **Start recording**.
@@ -13,8 +16,8 @@ Your own screen recorder and editor. No time limit, and every recording stays on
    and is not part of the video: only you see it.
 
    **Whole screen** uses a small Mac helper (`native/vl-capture.swift`, built into `bin/` on first start).
-   The first time, macOS asks you to allow screen recording: in System Settings > Privacy & Security >
-   Screen & System Audio Recording, turn on **Terminal**, then stop and start Voyage Loom.
+   The first time, macOS asks you to allow screen recording: the Setup checklist has a button for it
+   and names the switch to turn on (**Voyage Loom**, or **Terminal** if you used the fallback launcher).
    **A window or tab** uses Chrome's own picker and needs no extra permission.
 4. To finish, come back to the Voyage Loom tab and press **Stop and edit** (or use Chrome's "Stop sharing" button).
 5. In the editor the **Arrow** tool is on by default: click and drag freely and nothing changes.
@@ -24,7 +27,7 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 6. Press **Export video** to get an MP4. **Full screen** (or F) shows the preview on its own.
 7. Press **Share** to upload the exported video and get a link (see Share links below).
 
-To shut it down, double-click **Stop Voyage Loom.command**.
+To shut it down, quit Voyage Loom from the Dock (or double-click **Stop Voyage Loom.command** if you used the fallback launcher).
 
 ## First-time setup
 

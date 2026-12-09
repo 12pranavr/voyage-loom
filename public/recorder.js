@@ -959,7 +959,7 @@ export async function mountRecorder(root, params) {
 				"p",
 				{},
 				needsPermission
-					? "Open Screen Recording settings, turn on Terminal (that is what runs Voyage Loom), then double-click Stop Voyage Loom and Start Voyage Loom again."
+					? "Open the Setup checklist in the sidebar and press Allow screen recording. It shows exactly which switch to turn on."
 					: err.message,
 			),
 			h(

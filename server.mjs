@@ -840,6 +840,7 @@ async function route(req, res) {
 		}
 		if (parts[1] === "permissions" && method === "GET") {
 			return sendJson(res, 200, {
+				runner: process.env.VOYAGE_LOOM_RUNNER || "Terminal",
 				screen: await screenAccess(false),
 				share: { enabled: shareConfig.enabled, site: shareConfig.enabled ? new URL(shareConfig.url).host : null },
 			});

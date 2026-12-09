@@ -10,6 +10,7 @@ folders.json
 
 # Built on this Mac from native/ by the Start launcher
 bin/
+Voyage Loom.app/
 
 # Local runtime files
 .voyage-loom.log

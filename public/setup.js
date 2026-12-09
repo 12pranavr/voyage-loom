@@ -13,11 +13,12 @@ export async function readChecks() {
 	const [camera, microphone, server] = await Promise.all([
 		browserPermission("camera"),
 		browserPermission("microphone"),
-		api("/api/permissions").catch(() => ({ screen: { available: false, granted: false }, share: { enabled: false, site: null } })),
+		api("/api/permissions").catch(() => ({ runner: "Terminal", screen: { available: false, granted: false }, share: { enabled: false, site: null } })),
 	]);
 	return {
 		camera,
 		microphone,
+		runner: server.runner || "Terminal",
 		screen: server.screen,
 		share: server.share,
 		float: "documentPictureInPicture" in window,
@@ -59,7 +60,7 @@ export function checklist({ compact = false, onChange } = {}) {
 		busy = true;
 		try {
 			const result = await api("/api/permissions/screen", { method: "POST" });
-			if (!result.granted) toast("macOS opened Screen Recording settings. Turn on Terminal there, then press Check again.");
+			if (!result.granted) toast(`macOS opened Screen Recording settings. Turn on ${checks?.runner || "Terminal"} there, then press Check again.`);
 		} catch (err) {
 			toast(err.message, "error");
 		}
@@ -112,7 +113,7 @@ export function checklist({ compact = false, onChange } = {}) {
 				item({
 					state: "todo",
 					title: "Whole-screen recording",
-					detail: "macOS must allow it once: in Screen & System Audio Recording, turn on Terminal (it runs Voyage Loom). Then press Check again.",
+					detail: `macOS must allow it once: in Screen & System Audio Recording, turn on ${checks.runner}. Then press Check again.`,
 					action: h(
 						"div",
 						{ class: "btn-group" },
