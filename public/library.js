@@ -1,4 +1,4 @@
-import { api, go, h, icon, shell, toast } from "/app.js";
+import { api, askText, go, h, icon, newFolder, shell, toast } from "/app.js";
 
 function ago(iso) {
 	const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -28,29 +28,79 @@ function length(seconds) {
 	return part(secs, "sec");
 }
 
-export async function mountLibrary(root) {
-	const frame = shell(root, "library");
+export async function mountLibrary(root, folderId = null) {
+	const frame = shell(root, folderId || "library", { onDropRecording: moveTo });
+	let folders = await frame.refreshFolders();
+	const current = folderId ? folders.find((f) => f.id === folderId) : null;
+	if (folderId && !current) {
+		go("#/");
+		return () => {};
+	}
+
 	const grid = h("div", { class: "grid" });
 	const count = h("span", { class: "count" });
 	const unfinished = h("div", { class: "unfinished" });
-	const search = h("input", { type: "text", class: "search-input", placeholder: "Search recordings…" });
+	const search = h("input", { type: "text", class: "search-input", placeholder: current ? `Search in ${current.name}…` : "Search recordings…" });
+	const title = h("h1", {}, current ? current.name : "All recordings");
 	let all = [];
+	let openMenu = null;
 
-	const action = (iconName, title, text, onClick, primary) =>
+	const action = (iconName, heading, text, onClick, primary) =>
 		h(
 			"button",
 			{ class: `action-card${primary ? " primary" : ""}`, onClick },
 			h("span", { class: "action-icon" }, icon(iconName)),
-			h("span", { class: "action-text" }, h("strong", {}, title), h("span", {}, text)),
+			h("span", { class: "action-text" }, h("strong", {}, heading), h("span", {}, text)),
 		);
 	const openFolder = (which) => () =>
 		api("/api/open-folder", { method: "POST", json: { which } }).catch((err) => toast(err.message, "error"));
+	const recordLink = (extra = "") => {
+		const query = [extra, current ? `folder=${current.id}` : ""].filter(Boolean).join("&");
+		return `#/record${query ? `?${query}` : ""}`;
+	};
+
+	async function renameCurrent() {
+		const name = await askText({ title: "Rename folder", value: current.name, confirm: "Rename" });
+		if (!name || name === current.name) return;
+		try {
+			const updated = await api(`/api/folders/${current.id}`, { method: "PUT", json: { name } });
+			current.name = updated.name;
+			title.textContent = updated.name;
+			await frame.refreshFolders();
+		} catch (err) {
+			toast(err.message, "error");
+		}
+	}
+
+	async function removeCurrent() {
+		const inside = all.filter((r) => r.folder === current.id).length;
+		const detail = inside
+			? `Its ${inside} recording${inside === 1 ? "" : "s"} will not be deleted. They go back to "All recordings" with no folder.`
+			: "It is empty.";
+		if (!confirm(`Remove the folder "${current.name}"?\n\n${detail}`)) return;
+		try {
+			await api(`/api/folders/${current.id}`, { method: "DELETE" });
+			toast("Folder removed");
+			go("#/");
+		} catch (err) {
+			toast(err.message, "error");
+		}
+	}
 
 	frame.main.append(
 		h(
 			"header",
 			{ class: "main-head" },
-			h("h1", {}, "My recordings"),
+			current ? h("span", { class: "head-icon" }, icon("folder")) : null,
+			title,
+			current
+				? h(
+						"div",
+						{ class: "btn-group" },
+						h("button", { class: "btn small ghost", onClick: renameCurrent }, "Rename"),
+						h("button", { class: "btn small ghost", onClick: removeCurrent }, "Remove folder"),
+					)
+				: null,
 			h("div", { class: "spacer" }),
 			h("label", { class: "search" }, icon("search"), search),
 		),
@@ -60,9 +110,12 @@ export async function mountLibrary(root) {
 			h(
 				"div",
 				{ class: "action-row" },
-				action("record", "Record screen + camera", "Screen, window or tab, with your face", () => go("#/record"), true),
-				action("camera", "Camera only", "Just you, full frame", () => go("#/record?screen=0")),
-				action("folder", "Recordings folder", "Raw tracks, saved on this Mac", openFolder("recordings")),
+				action("record", "Record screen + camera", current ? `Saved straight into ${current.name}` : "Screen, window or tab, with your face", () => go(recordLink()), true),
+				action("camera", "Camera only", "Just you, full frame", () => go(recordLink("screen=0"))),
+				action("folder", "New folder", "Tata, YouTube, Instagram…", async () => {
+					const folder = await newFolder();
+					if (folder) go(`#/folder/${folder.id}`);
+				}),
 				action("film", "Exports folder", "Your finished MP4 files", openFolder("exports")),
 			),
 			h("div", { class: "section-head" }, h("h2", {}, "Videos"), count),
@@ -74,7 +127,7 @@ export async function mountLibrary(root) {
 	async function refresh() {
 		const { recordings } = await api("/api/recordings");
 		all = recordings.filter((r) => r.status === "ready");
-		frame.setCount(all.length);
+		folders = await frame.refreshFolders();
 		const total = all.reduce((sum, r) => sum + r.duration, 0);
 		frame.setFooter(
 			h("div", { class: "side-card-title" }, icon("lock"), "Private and local"),
@@ -91,20 +144,42 @@ export async function mountLibrary(root) {
 		renderGrid();
 	}
 
+	async function moveTo(recordingId, targetFolder) {
+		const rec = all.find((r) => r.id === recordingId);
+		if (!rec || (rec.folder || null) === (targetFolder || null)) return;
+		try {
+			await api(`/api/recordings/${recordingId}`, { method: "PUT", json: { folder: targetFolder } });
+			const name = folders.find((f) => f.id === targetFolder)?.name;
+			toast(name ? `Moved to ${name}` : "Removed from its folder");
+			await refresh();
+		} catch (err) {
+			toast(err.message, "error");
+		}
+	}
+
 	function renderGrid() {
 		const query = search.value.trim().toLowerCase();
-		const shown = query ? all.filter((r) => r.name.toLowerCase().includes(query)) : all;
-		count.textContent = all.length ? String(shown.length) : "";
+		const inView = current ? all.filter((r) => r.folder === current.id) : all;
+		const shown = query ? inView.filter((r) => r.name.toLowerCase().includes(query)) : inView;
+		count.textContent = inView.length ? String(shown.length) : "";
 		grid.replaceChildren();
-		if (!all.length) {
+		if (!inView.length) {
 			grid.append(
-				h(
-					"div",
-					{ class: "empty" },
-					h("h2", {}, "Nothing recorded yet"),
-					h("p", {}, "Record your screen and camera with no time limit. Everything stays in your Voyage Loom folder."),
-					h("button", { class: "btn primary", onClick: () => go("#/record") }, "Start your first recording"),
-				),
+				current
+					? h(
+							"div",
+							{ class: "empty" },
+							h("h2", {}, `${current.name} is empty`),
+							h("p", {}, "Drag a video onto this folder in the sidebar, use the Move button on any video, or record straight into it."),
+							h("button", { class: "btn primary", onClick: () => go(recordLink()) }, `Record into ${current.name}`),
+						)
+					: h(
+							"div",
+							{ class: "empty" },
+							h("h2", {}, "Nothing recorded yet"),
+							h("p", {}, "Record your screen and camera with no time limit. Everything stays in your Voyage Loom folder."),
+							h("button", { class: "btn primary", onClick: () => go("#/record") }, "Start your first recording"),
+						),
 			);
 			return;
 		}
@@ -122,7 +197,7 @@ export async function mountLibrary(root) {
 			(r) => r.status !== "ready" && r.unfinished?.bytes > 50_000 && r.unfinished.idleSeconds > 15,
 		);
 		unfinished.replaceChildren();
-		if (!stuck.length) return;
+		if (!stuck.length || current) return;
 		unfinished.append(h("div", { class: "section-head" }, h("h2", {}, "Unfinished recordings")));
 		for (const rec of stuck) {
 			const recover = h("button", { class: "btn small" }, "Recover");
@@ -162,6 +237,49 @@ export async function mountLibrary(root) {
 		}
 	}
 
+	function closeMenu() {
+		openMenu?.remove();
+		openMenu = null;
+	}
+	const onDocClick = (event) => {
+		if (openMenu && !openMenu.contains(event.target)) closeMenu();
+	};
+	document.addEventListener("pointerdown", onDocClick, true);
+
+	function showMoveMenu(rec, anchor) {
+		closeMenu();
+		const option = (label, onPick, checked) =>
+			h(
+				"button",
+				{
+					class: `menu-item${checked ? " checked" : ""}`,
+					onClick: (e) => {
+						e.stopPropagation();
+						closeMenu();
+						onPick();
+					},
+				},
+				h("span", { class: "menu-check" }, checked ? "✓" : ""),
+				label,
+			);
+		openMenu = h(
+			"div",
+			{ class: "menu", onClick: (e) => e.stopPropagation() },
+			h("div", { class: "menu-title" }, "Move to"),
+			...folders.map((f) => option(f.name, () => moveTo(rec.id, f.id), rec.folder === f.id)),
+			option("No folder", () => moveTo(rec.id, null), !rec.folder),
+			h("div", { class: "menu-line" }),
+			option("New folder…", async () => {
+				const folder = await newFolder();
+				if (folder) {
+					folders = await frame.refreshFolders();
+					await moveTo(rec.id, folder.id);
+				}
+			}),
+		);
+		anchor.closest(".card").append(openMenu);
+	}
+
 	function card(rec) {
 		const open = () => go(`#/edit/${rec.id}`);
 		const stop = (fn) => (event) => {
@@ -178,13 +296,28 @@ export async function mountLibrary(root) {
 				toast(err.message, "error");
 			}
 		};
+		const folderName = !current && rec.folder ? folders.find((f) => f.id === rec.folder)?.name : null;
+		const moveBtn = h("button", { class: "btn small ghost with-icon", title: "Move to a folder" }, icon("move"), "Move");
+		moveBtn.addEventListener("click", stop(() => showMoveMenu(rec, moveBtn)));
 		return h(
 			"article",
-			{ class: "card", onClick: open, tabIndex: 0, onKeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && open() },
+			{
+				class: "card",
+				draggable: true,
+				tabIndex: 0,
+				onClick: open,
+				onKeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && open(),
+				onDragstart: (e) => {
+					e.dataTransfer.setData("text/voyage-recording", rec.id);
+					e.dataTransfer.effectAllowed = "move";
+					document.body.classList.add("dragging-card");
+				},
+				onDragend: () => document.body.classList.remove("dragging-card"),
+			},
 			h(
 				"div",
 				{ class: "thumb" },
-				rec.thumb ? h("img", { src: rec.thumb, alt: "", loading: "lazy" }) : null,
+				rec.thumb ? h("img", { src: rec.thumb, alt: "", loading: "lazy", draggable: false }) : null,
 				h("span", { class: "badge" }, length(rec.duration)),
 			),
 			h(
@@ -194,6 +327,7 @@ export async function mountLibrary(root) {
 				h(
 					"div",
 					{ class: "card-meta" },
+					folderName ? h("span", { class: "pill folder" }, folderName) : null,
 					h("span", { class: `pill${rec.exported ? " done" : ""}` }, rec.exported ? "Exported" : "Not exported yet"),
 					h("span", {}, ago(rec.createdAt)),
 				),
@@ -204,11 +338,15 @@ export async function mountLibrary(root) {
 				h("button", { class: "btn small", onClick: stop(open) }, "Edit"),
 				rec.exported ? h("a", { class: "btn small ghost", href: `/watch/${rec.id}`, target: "_blank", onClick: stop(() => {}) }, "Watch") : null,
 				h("div", { class: "spacer" }),
+				moveBtn,
 				h("button", { class: "icon-btn plain", title: "Move to Trash", onClick: stop(remove) }, icon("trash")),
 			),
 		);
 	}
 
 	await refresh();
-	return () => {};
+	return () => {
+		document.removeEventListener("pointerdown", onDocClick, true);
+		document.body.classList.remove("dragging-card");
+	};
 }

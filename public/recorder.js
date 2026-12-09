@@ -1,5 +1,5 @@
 import { api, go, h, setLeaveGuard, shell, toast } from "/app.js";
-import { LAYOUTS, formatTime } from "/lib/layout.mjs";
+import { LAYOUTS, SHAPES, formatTime, geometry } from "/lib/layout.mjs";
 
 const VIDEO_TYPES = [
 	"video/webm;codecs=h264",
@@ -183,18 +183,17 @@ export async function mountRecorder(root, params) {
 
 	// ---------- elements ----------
 	const preview = h("video", { class: "cam-preview", autoplay: true, muted: true, playsInline: true });
-	const previewWrap = h("div", { class: "cam-wrap" }, preview, h("div", { class: "cam-off" }, "Camera off"));
+	const previewWrap = h("div", { class: "cam-wrap", hidden: true }, preview, h("div", { class: "cam-off" }, "Camera off"));
 	const cameraOnly = params.get("screen") === "0";
 	const useScreen = h("input", { type: "checkbox", checked: !cameraOnly && prefs.get("screen", "1") === "1" });
 	const camSelect = h("select", {});
 	const micSelect = h("select", {});
+	const folderSelect = h("select", {});
 	const meterBar = h("div", { class: "meter-fill" });
 	const nameInput = h("input", { type: "text", placeholder: "Name (optional)", maxLength: 120 });
 	const startBtn = h("button", { class: "btn primary big" }, "Start recording");
 	const note = h("p", { class: "muted small" });
 	const problem = h("div", { class: "problem", hidden: true });
-	const cornerPick = h("div", { class: "corner-pick" });
-	const cornerLabel = h("span", { class: "muted small" });
 	const canFloat = "documentPictureInPicture" in window;
 	const useFloat = h("input", { type: "checkbox", checked: prefs.get("float", "1") === "1" });
 	useFloat.addEventListener("change", () => prefs.set("float", useFloat.checked ? "1" : "0"));
@@ -205,23 +204,190 @@ export async function mountRecorder(root, params) {
 		return b;
 	};
 
-	function renderCorners() {
-		cornerLabel.textContent = CORNERS[corner];
+	// ----- the bubble as it will appear in the video -----
+	const bubble = {
+		on: prefs.get("bubbleOn", "1") === "1",
+		corner,
+		pos: (() => {
+			try {
+				return JSON.parse(prefs.get("bubblePos", "null"));
+			} catch {
+				return null;
+			}
+		})(),
+		size: Number(prefs.get("bubbleSize", "0.24")) || 0.24,
+		shape: SHAPES[prefs.get("bubbleShape", "circle")] ? prefs.get("bubbleShape", "circle") : "circle",
+		mirror: prefs.get("bubbleMirror", "0") === "1",
+	};
+	const saveBubble = () => {
+		prefs.set("bubbleOn", bubble.on ? "1" : "0");
+		prefs.set("corner", bubble.corner);
+		prefs.set("bubblePos", JSON.stringify(bubble.pos));
+		prefs.set("bubbleSize", String(bubble.size));
+		prefs.set("bubbleShape", bubble.shape);
+		prefs.set("bubbleMirror", bubble.mirror ? "1" : "0");
+	};
+	// Same maths as the editor and the export, so the preview is what you get.
+	const previewGeometry = () =>
+		geometry(
+			{
+				bubble,
+				background: { preset: "midnight", padding: 0.045, radius: 0.02 },
+				output: "1080p",
+			},
+			{ screen: { width: window.screen.width || 16, height: window.screen.height || 10 }, camera: {} },
+		);
+
+	const pvBubbleVideo = h("video", { autoplay: true, muted: true, playsInline: true });
+	const pvBubble = h("div", { class: "pv-bubble", title: "Drag to place your bubble" }, pvBubbleVideo);
+	const pvFullVideo = h("video", { class: "pv-full", autoplay: true, muted: true, playsInline: true });
+	const pvScreen = h(
+		"div",
+		{ class: "pv-screen" },
+		h("div", { class: "pv-bar" }, h("i", {}), h("i", {}), h("i", {})),
+		h("div", { class: "pv-lines" }, h("b", {}), h("b", {}), h("b", {}), h("b", {})),
+		h("span", { class: "pv-tag" }, "Your screen"),
+	);
+	const pvNote = h("div", { class: "pv-note" });
+	const pv = h("div", { class: "pv" }, pvScreen, pvFullVideo, pvBubble);
+	const pvWrap = h("div", { class: "pv-wrap" }, h("div", { class: "pv-title" }, "How your video will look"), pv, pvNote);
+
+	const bubbleToggle = h("input", { type: "checkbox", checked: bubble.on });
+	const cornerPick = h("div", { class: "corner-pick" });
+	const sizeValue = h("span", { class: "val" });
+	const sizeInput = h("input", { type: "range", min: 0.12, max: 0.5, step: 0.01, value: bubble.size });
+	const shapeChoice = h("div", { class: "choice" });
+	const mirrorToggle = h("input", { type: "checkbox", checked: bubble.mirror });
+	const bubbleControls = h(
+		"div",
+		{ class: "bubble-controls" },
+		h("div", { class: "row" }, h("span", { class: "label" }, "Position"), cornerPick, h("span", { class: "muted small" }, "or drag it on the preview")),
+		h("label", { class: "row" }, h("span", { class: "label" }, "Size"), sizeInput, sizeValue),
+		h("div", { class: "row" }, h("span", { class: "label" }, "Shape"), shapeChoice),
+	);
+	const bubbleCard = h(
+		"section",
+		{ class: "opt-card" },
+		h("h3", {}, "Your bubble in the video"),
+		h("label", { class: "row check" }, bubbleToggle, h("span", {}, "Show my face in a bubble over the screen")),
+		bubbleControls,
+		h("label", { class: "row check" }, mirrorToggle, h("span", {}, "Mirror my camera")),
+		h("p", { class: "muted small" }, "This is only the starting point. Everything here can be changed later in the editor."),
+	);
+
+	function renderBubble() {
+		const hasScreen = useScreen.checked;
+		const hasCam = !!camStream;
+		const g = previewGeometry();
+		const pct = (v, total) => `${(v / total) * 100}%`;
+		pv.classList.toggle("no-screen", !hasScreen);
+		pvScreen.hidden = !hasScreen;
+		Object.assign(pvScreen.style, {
+			left: pct(g.screen.x, g.W), top: pct(g.screen.y, g.H), width: pct(g.screen.w, g.W), height: pct(g.screen.h, g.H),
+		});
+		const showBubble = hasScreen && hasCam && bubble.on;
+		pvBubble.hidden = !showBubble;
+		Object.assign(pvBubble.style, {
+			left: pct(g.bubble.x, g.W), top: pct(g.bubble.y, g.H), width: pct(g.bubble.size, g.W), height: pct(g.bubble.size, g.H),
+			borderRadius: `${SHAPES[bubble.shape].radius * 100}%`,
+		});
+		pvFullVideo.hidden = hasScreen || !hasCam;
+		for (const v of [pvBubbleVideo, pvFullVideo]) {
+			v.classList.toggle("flip", bubble.mirror);
+			if (v.srcObject !== camStream) v.srcObject = camStream;
+		}
+		pvNote.textContent = !hasScreen
+			? hasCam ? "Camera only: you fill the whole frame." : "Turn on the screen or a camera to record."
+			: !hasCam ? "Screen only: no camera is selected."
+			: bubble.on ? "Drag the bubble to place it. Use Size and Shape on the right."
+			: "Screen only to start with. Your camera is still recorded, so you can bring yourself in later in the editor.";
+
+		bubbleCard.hidden = !(hasScreen && hasCam);
+		bubbleControls.classList.toggle("off", !bubble.on);
+		sizeValue.textContent = `${Math.round(bubble.size * 100)}%`;
 		cornerPick.replaceChildren(
 			...Object.keys(CORNERS).map((c) =>
 				h("button", {
-					class: `corner ${c}${corner === c ? " active" : ""}`,
+					class: `corner ${c}${!bubble.pos && bubble.corner === c ? " active" : ""}`,
 					title: CORNERS[c],
 					onClick: (e) => {
 						e.preventDefault();
-						corner = c;
-						prefs.set("corner", c);
-						renderCorners();
+						bubble.corner = c;
+						bubble.pos = null;
+						saveBubble();
+						renderBubble();
 					},
 				}),
 			),
 		);
+		shapeChoice.replaceChildren(
+			...Object.entries(SHAPES).map(([key, shape]) =>
+				h(
+					"button",
+					{
+						class: bubble.shape === key ? "active" : "",
+						onClick: (e) => {
+							e.preventDefault();
+							bubble.shape = key;
+							saveBubble();
+							renderBubble();
+						},
+					},
+					shape.label,
+				),
+			),
+		);
 	}
+	bubbleToggle.addEventListener("change", () => {
+		bubble.on = bubbleToggle.checked;
+		saveBubble();
+		renderBubble();
+	});
+	mirrorToggle.addEventListener("change", () => {
+		bubble.mirror = mirrorToggle.checked;
+		saveBubble();
+		renderBubble();
+	});
+	sizeInput.addEventListener("input", () => {
+		bubble.size = Number(sizeInput.value);
+		saveBubble();
+		renderBubble();
+	});
+	// Drag the bubble on the preview to place it anywhere. Near a corner it snaps there.
+	pvBubble.addEventListener("pointerdown", (event) => {
+		event.preventDefault();
+		pvBubble.setPointerCapture(event.pointerId);
+		const rect = pv.getBoundingClientRect();
+		const box = pvBubble.getBoundingClientRect();
+		const dx = event.clientX - (box.left + box.width / 2);
+		const dy = event.clientY - (box.top + box.height / 2);
+		const move = (e) => {
+			bubble.pos = {
+				x: Math.min(1, Math.max(0, (e.clientX - dx - rect.left) / rect.width)),
+				y: Math.min(1, Math.max(0, (e.clientY - dy - rect.top) / rect.height)),
+			};
+			renderBubble();
+		};
+		const up = () => {
+			pvBubble.removeEventListener("pointermove", move);
+			pvBubble.removeEventListener("pointerup", up);
+			const placed = previewGeometry().bubble;
+			for (const c of Object.keys(CORNERS)) {
+				const snap = geometry(
+					{ bubble: { ...bubble, corner: c, pos: null }, background: { preset: "midnight", padding: 0.045, radius: 0.02 }, output: "1080p" },
+					{ screen: { width: window.screen.width || 16, height: window.screen.height || 10 }, camera: {} },
+				).bubble;
+				if (Math.hypot(snap.x - placed.x, snap.y - placed.y) < 60) {
+					bubble.corner = c;
+					bubble.pos = null;
+				}
+			}
+			saveBubble();
+			renderBubble();
+		};
+		pvBubble.addEventListener("pointermove", move);
+		pvBubble.addEventListener("pointerup", up);
+	});
 
 	const modeChoice = h("div", { class: "choice" });
 	const modeNote = h("p", { class: "muted small" });
@@ -257,28 +423,34 @@ export async function mountRecorder(root, params) {
 	const setupOptions = h(
 		"div",
 		{ class: "rec-options" },
-		h("label", { class: "row check" }, useScreen, h("span", {}, "Record my screen")),
-		modeRow,
-		h("label", { class: "row" }, h("span", { class: "label" }, "Camera"), camSelect),
 		h(
-			"label",
-			{ class: "row" },
-			h("span", { class: "label" }, "Microphone"),
-			h("div", { class: "stack" }, micSelect, h("div", { class: "meter" }, meterBar)),
+			"section",
+			{ class: "opt-card" },
+			h("h3", {}, "What to record"),
+			h("label", { class: "row check" }, useScreen, h("span", {}, "Record my screen")),
+			modeRow,
+			h("label", { class: "row" }, h("span", { class: "label" }, "Camera"), camSelect),
+			h(
+				"label",
+				{ class: "row" },
+				h("span", { class: "label" }, "Microphone"),
+				h("div", { class: "stack" }, micSelect, h("div", { class: "meter" }, meterBar)),
+			),
 		),
-		h("div", { class: "row" }, h("span", { class: "label" }, "My bubble sits"), cornerPick, cornerLabel),
-		h("label", { class: "row" }, h("span", { class: "label" }, "Name"), nameInput),
+		bubbleCard,
+		h(
+			"section",
+			{ class: "opt-card" },
+			h("h3", {}, "Save as"),
+			h("label", { class: "row" }, h("span", { class: "label" }, "Folder"), folderSelect),
+			h("label", { class: "row" }, h("span", { class: "label" }, "Name"), nameInput),
+		),
 		canFloat
-			? h("label", { class: "row check" }, useFloat, h("span", {}, "Show my floating bubble while recording (face, timer, Pause and Stop)"))
+			? h("label", { class: "row check" }, useFloat, h("span", {}, "Show my floating bubble while recording (face, timer, Pause and Stop). Only you see it."))
 			: null,
-		h("div", { class: "btn-row" }, startBtn),
+		h("div", { class: "btn-row" }, startBtn, h("span", { class: "muted small" }, "No time limit")),
 		problem,
 		note,
-		h(
-			"p",
-			{ class: "muted small" },
-			"No time limit. Screen, camera and sound are saved as separate tracks in your Voyage Loom folder, so you can move the bubble and switch layouts afterwards.",
-		),
 	);
 
 	const bigTime = h("div", { class: "live-time" }, "0:00");
@@ -304,7 +476,12 @@ export async function mountRecorder(root, params) {
 		liveTip,
 	);
 	const countdown = h("div", { class: "countdown", hidden: true });
-	const stage = h("div", { class: "rec-setup" }, previewWrap, h("div", { class: "rec-side" }, setupOptions, livePanel));
+	const stage = h(
+		"div",
+		{ class: "rec-setup" },
+		h("div", { class: "rec-left" }, pvWrap, previewWrap),
+		h("div", { class: "rec-side" }, setupOptions, livePanel),
+	);
 
 	const frame = shell(root, "record");
 	frame.setFooter(
@@ -313,8 +490,15 @@ export async function mountRecorder(root, params) {
 	);
 	frame.main.append(
 		h("header", { class: "main-head" }, h("h1", {}, "New recording")),
-		h("main", { class: "page narrow" }, h("div", { class: "panel" }, stage, countdown)),
+		h("main", { class: "page" }, h("div", { class: "panel" }, stage, countdown)),
 	);
+	frame.refreshFolders().then((folders) => {
+		const wanted = params.get("folder") || "";
+		folderSelect.replaceChildren(
+			h("option", { value: "" }, "No folder"),
+			...folders.map((f) => h("option", { value: f.id, selected: f.id === wanted }, f.name)),
+		);
+	});
 
 	// ---------- devices ----------
 	const stopStream = (stream) => stream?.getTracks().forEach((t) => t.stop());
@@ -367,6 +551,7 @@ export async function mountRecorder(root, params) {
 		}
 		preview.srcObject = camStream;
 		previewWrap.classList.toggle("off", !camStream);
+		renderBubble();
 		updateFloat();
 	}
 
@@ -426,6 +611,7 @@ export async function mountRecorder(root, params) {
 	useScreen.addEventListener("change", () => {
 		if (!cameraOnly) prefs.set("screen", useScreen.checked ? "1" : "0");
 		renderMode();
+		renderBubble();
 	});
 
 	// ---------- floating bubble (stays on top of every app) ----------
@@ -642,6 +828,7 @@ export async function mountRecorder(root, params) {
 				method: "POST",
 				json: {
 					name: nameInput.value,
+					folder: folderSelect.value || null,
 					tracks: Object.fromEntries(plan.map((p) => [p.track, { mime: p.options.mimeType }])),
 				},
 			});
@@ -675,6 +862,8 @@ export async function mountRecorder(root, params) {
 		}
 		countdown.hidden = true;
 		stage.hidden = false;
+		pvWrap.hidden = true;
+		previewWrap.hidden = false;
 		setupOptions.hidden = true;
 		livePanel.hidden = false;
 
@@ -693,7 +882,9 @@ export async function mountRecorder(root, params) {
 			r.rec.start(1000);
 		}
 		screenStream?.getVideoTracks()[0]?.addEventListener("ended", () => stop());
-		currentLayout = uploaders.screen && uploaders.camera ? "bubble" : uploaders.camera ? "camera" : "screen";
+		const bothTracks = uploaders.screen && uploaders.camera;
+		currentLayout = bothTracks ? (bubble.on ? "bubble" : "screen") : uploaders.camera ? "camera" : "screen";
+		if (bothTracks && !bubble.on) markers.push({ t: 0, layout: "screen" });
 		state = "recording";
 		runningSince = performance.now();
 		liveTip.textContent = nativeScreen
@@ -725,6 +916,8 @@ export async function mountRecorder(root, params) {
 		markers = [];
 		countdown.hidden = true;
 		stage.hidden = false;
+		pvWrap.hidden = false;
+		previewWrap.hidden = true;
 		livePanel.hidden = true;
 		setupOptions.hidden = false;
 		startBtn.disabled = false;
@@ -820,8 +1013,8 @@ export async function mountRecorder(root, params) {
 		}
 		meter?.stop();
 		readFloatRect();
-		const bubble = { corner };
-		if (wholeScreen && float && floatRect) bubble.rect = floatRect;
+		const bubbleChoice = { corner: bubble.corner, pos: bubble.pos, size: bubble.size, shape: bubble.shape, mirror: bubble.mirror };
+		if (wholeScreen && float && floatRect) bubbleChoice.rect = floatRect;
 		float?.win.close();
 
 		try {
@@ -832,7 +1025,7 @@ export async function mountRecorder(root, params) {
 			);
 			await api(`/api/recordings/${recordingId}/finalize`, {
 				method: "POST",
-				json: { duration, offsets, markers, bubble },
+				json: { duration, offsets, markers, bubble: bubbleChoice },
 			});
 			state = "setup";
 			setLeaveGuard(null);
@@ -861,7 +1054,7 @@ export async function mountRecorder(root, params) {
 			note.textContent = "Still waiting for the camera and microphone. If Chrome is asking for permission, choose Allow.";
 		}
 	}, 4000);
-	renderCorners();
+	renderBubble();
 	nativeOk = await api("/api/info").then((info) => !!info.nativeCapture).catch(() => false);
 	renderMode();
 	await loadDevices();

@@ -5,7 +5,9 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 ## Use it
 
 1. Double-click **Start Voyage Loom.command**. It opens in Chrome at http://localhost:4747.
-2. Press **New recording**, pick your camera and microphone, and press **Start recording**.
+2. Press **New recording** and pick your camera and microphone. The preview shows how the video
+   will look: drag the bubble where you want it, set its size and shape, or switch it off.
+   Choose a folder to save into if you like, then press **Start recording**.
 3. Choose **Whole screen** or **A window or tab**.
    A small floating bubble opens with your face, a timer, Pause and Stop. It stays on top of every app
    and is not part of the video: only you see it.
@@ -22,6 +24,12 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 6. Press **Export video** to get an MP4.
 
 To shut it down, double-click **Stop Voyage Loom.command**.
+
+## Folders
+
+Make folders (Tata, YouTube, Instagram…) with the **+** next to Folders in the sidebar. Move a video
+by dragging its card onto a folder, or with the **Move** button on the card. Removing a folder never
+deletes recordings. Exports from a folder are saved in `Exports/<folder name>/`.
 
 ## Where things are
 

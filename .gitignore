@@ -4,6 +4,7 @@ node_modules/
 # Your recordings and exports stay on this Mac, never in the repo
 Recordings/*
 Exports/*
+folders.json
 !Recordings/.gitkeep
 !Exports/.gitkeep
 

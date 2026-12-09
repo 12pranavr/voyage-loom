@@ -96,6 +96,78 @@ async function detectEncoder() {
 
 // ---------- storage ----------
 
+// ---------- folders ----------
+// Folders are labels kept in folders.json; recordings stay where they are on disk.
+
+const FOLDERS_FILE = path.join(DATA_DIR, "folders.json");
+const cleanFolderName = (name) =>
+	String(name || "")
+		.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 60);
+
+async function loadFolders() {
+	try {
+		const list = JSON.parse(await fsp.readFile(FOLDERS_FILE, "utf8"));
+		return Array.isArray(list) ? list.filter((f) => f && f.id && f.name) : [];
+	} catch {
+		return [];
+	}
+}
+
+async function saveFolders(list) {
+	const tmp = `${FOLDERS_FILE}.tmp`;
+	await fsp.writeFile(tmp, JSON.stringify(list, null, "\t"));
+	await fsp.rename(tmp, FOLDERS_FILE);
+}
+
+async function validFolder(id) {
+	if (!id) return null;
+	return (await loadFolders()).some((f) => f.id === id) ? id : null;
+}
+
+async function createFolder(body) {
+	const name = cleanFolderName(body.name);
+	if (!name) throw new HttpError(400, "Give the folder a name");
+	const folders = await loadFolders();
+	if (folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+		throw new HttpError(409, `You already have a folder called "${name}"`);
+	}
+	const folder = { id: `f_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, createdAt: new Date().toISOString() };
+	await saveFolders([...folders, folder]);
+	return folder;
+}
+
+async function renameFolder(id, body) {
+	const name = cleanFolderName(body.name);
+	if (!name) throw new HttpError(400, "Give the folder a name");
+	const folders = await loadFolders();
+	const folder = folders.find((f) => f.id === id);
+	if (!folder) throw new HttpError(404, "Folder not found");
+	if (folders.some((f) => f.id !== id && f.name.toLowerCase() === name.toLowerCase())) {
+		throw new HttpError(409, `You already have a folder called "${name}"`);
+	}
+	folder.name = name;
+	await saveFolders(folders);
+	return folder;
+}
+
+// Removing a folder never removes recordings: they go back to "no folder".
+async function removeFolder(id) {
+	const folders = await loadFolders();
+	if (!folders.some((f) => f.id === id)) throw new HttpError(404, "Folder not found");
+	for (const entry of await fsp.readdir(REC_DIR, { withFileTypes: true })) {
+		if (!entry.isDirectory() || !validId(entry.name)) continue;
+		const project = await loadProject(entry.name).catch(() => null);
+		if (project?.folder === id) {
+			project.folder = null;
+			await saveProject(project);
+		}
+	}
+	await saveFolders(folders.filter((f) => f.id !== id));
+}
+
 const validId = (id) => /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/.test(id);
 const recDir = (id) => {
 	if (!validId(id)) throw new HttpError(400, "Bad recording id");
@@ -134,6 +206,7 @@ function summary(p) {
 		name: p.name,
 		createdAt: p.createdAt,
 		status: p.status,
+		folder: p.folder || null,
 		duration: p.duration || 0,
 		tracks: Object.keys(p.tracks || {}),
 		thumb: p.thumb ? `/media/${p.id}/${p.thumb}` : null,
@@ -258,6 +331,7 @@ async function createRecording(body) {
 		id,
 		name: String(body.name || "").trim() || defaultName(),
 		createdAt: new Date().toISOString(),
+		folder: await validFolder(body.folder),
 		status: "recording",
 		raw: Object.fromEntries(
 			requested.map((t) => [t, { mime: String(body.tracks[t].mime || ""), next: 0 }]),
@@ -479,6 +553,7 @@ async function updateProject(id, body) {
 	const project = await loadProject(id);
 	if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
 	if (typeof body.name === "string" && body.name.trim()) project.name = body.name.trim().slice(0, 120);
+	if ("folder" in body) project.folder = await validFolder(body.folder);
 	if (body.edit && typeof body.edit === "object") {
 		const e = body.edit;
 		project.edit = {
@@ -516,11 +591,12 @@ function safeFileName(name) {
 	);
 }
 
-function freeExportPath(name) {
+function freeExportPath(name, folderName) {
 	const base = safeFileName(name);
-	let file = path.join(EXP_DIR, `${base}.mp4`);
+	const dir = folderName ? path.join(EXP_DIR, safeFileName(folderName)) : EXP_DIR;
+	let file = path.join(dir, `${base}.mp4`);
 	let i = 2;
-	while (fs.existsSync(file)) file = path.join(EXP_DIR, `${base} ${i++}.mp4`);
+	while (fs.existsSync(file)) file = path.join(dir, `${base} ${i++}.mp4`);
 	return file;
 }
 
@@ -548,7 +624,9 @@ async function runExport(project, job) {
 	const cacheDir = path.join(dir, ".cache");
 	await fsp.mkdir(cacheDir, { recursive: true });
 	await fsp.mkdir(EXP_DIR, { recursive: true });
-	const outFile = freeExportPath(project.name);
+	const folderName = (await loadFolders()).find((f) => f.id === project.folder)?.name;
+	const outFile = freeExportPath(project.name, folderName);
+	await fsp.mkdir(path.dirname(outFile), { recursive: true });
 	const partFile = path.join(cacheDir, "export.part.mp4");
 	const plan = planExport({ project, dir, cacheDir, outFile: partFile, encoder: videoEncoder });
 
@@ -676,6 +754,21 @@ async function route(req, res) {
 			spawn("open", [target], { stdio: "ignore" }).unref();
 			return sendJson(res, 200, { ok: true });
 		}
+		if (parts[1] === "folders") {
+			const id = parts[2];
+			if (!id && method === "GET") {
+				const recordings = (await listProjects()).filter((r) => r.status === "ready");
+				const folders = (await loadFolders()).map((f) => ({ ...f, count: recordings.filter((r) => r.folder === f.id).length }));
+				return sendJson(res, 200, { folders, total: recordings.length });
+			}
+			if (!id && method === "POST") return sendJson(res, 201, await createFolder(await readJson(req)));
+			if (id && method === "PUT") return sendJson(res, 200, await renameFolder(id, await readJson(req)));
+			if (id && method === "DELETE") {
+				await removeFolder(id);
+				return sendJson(res, 200, { ok: true });
+			}
+			throw new HttpError(404, "Not found");
+		}
 		if (parts[1] === "recordings") {
 			const id = parts[2];
 			const action = parts[3];
@@ -752,7 +845,7 @@ async function route(req, res) {
 	if (parts[0] === "exports" && parts.length === 2) {
 		const project = await loadProject(parts[1]);
 		const file = project.lastExport?.file;
-		if (!file || path.dirname(file) !== EXP_DIR) throw new HttpError(404, "No export yet");
+		if (!file || !file.startsWith(EXP_DIR + path.sep)) throw new HttpError(404, "No export yet");
 		return sendFile(req, res, file, {
 			download: url.searchParams.has("download") ? project.lastExport.name : undefined,
 		});

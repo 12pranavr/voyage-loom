@@ -52,6 +52,8 @@ const ICONS = {
 	library: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z"/></svg>',
 	record: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>',
 	camera: '<svg viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="10" rx="2.5"/><path d="M15 11l6-3v8l-6-3z"/></svg>',
+	move: '<svg viewBox="0 0 24 24"><path d="M3 7.500A2.500 2.500 0 0 1 5.500 5H10l2 2.500h6.500A2.500 2.500 0 0 1 21 10v7a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 17z"/><path d="M10 13.500h5M13 11l2.500 2.500L13 16"/></svg>',
+	edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.500-10.500-4-4L4 16z"/><path d="M13.500 6.500l4 4"/></svg>',
 	folder: '<svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2.5h6.5A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17z"/></svg>',
 	film: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4"/></svg>',
 	trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
@@ -60,14 +62,109 @@ const ICONS = {
 };
 export const icon = (name) => h("span", { class: "ico", html: ICONS[name] || "" });
 
+// A small dialog that asks for one line of text. Resolves to null if cancelled.
+export function askText({ title, label = "", value = "", confirm = "Save" }) {
+	return new Promise((resolve) => {
+		const input = h("input", { type: "text", value, maxLength: 60, placeholder: label });
+		const close = (result) => {
+			overlay.remove();
+			resolve(result);
+		};
+		const submit = () => close(input.value.trim() || null);
+		const overlay = h(
+			"div",
+			{ class: "modal", onPointerdown: (e) => e.target === overlay && close(null) },
+			h(
+				"div",
+				{ class: "modal-card" },
+				h("h2", {}, title),
+				input,
+				h(
+					"div",
+					{ class: "btn-row end" },
+					h("button", { class: "btn ghost", onClick: () => close(null) }, "Cancel"),
+					h("button", { class: "btn primary", onClick: submit }, confirm),
+				),
+			),
+		);
+		input.addEventListener("keydown", (e) => {
+			if (e.key === "Enter") submit();
+			if (e.key === "Escape") close(null);
+		});
+		document.body.append(overlay);
+		input.focus();
+		input.select();
+	});
+}
+
+export async function newFolder() {
+	const name = await askText({ title: "New folder", label: "For example: Tata, YouTube, Instagram", confirm: "Create folder" });
+	if (!name) return null;
+	try {
+		const folder = await api("/api/folders", { method: "POST", json: { name } });
+		toast(`Folder "${folder.name}" created`);
+		return folder;
+	} catch (err) {
+		toast(err.message, "error");
+		return null;
+	}
+}
+
 // The light dashboard frame: sidebar on the left, page on the right.
-export function shell(root, active) {
+// `active` is "library", "record" or a folder id. `onDropRecording(recordingId, folderId)`
+// is called when a video card is dropped on a folder in the sidebar.
+export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) {
 	const badge = h("span", { class: "nav-badge", hidden: true });
 	const footer = h("div", { class: "side-card" });
+	const folderList = h("div", { class: "nav folder-nav" });
 	const item = (key, label, iconName, onClick, extra) =>
 		h("button", { class: `nav-item${active === key ? " active" : ""}`, onClick }, icon(iconName), h("span", { class: "nav-label" }, label), extra);
 	const openFolder = (which) => () => api("/api/open-folder", { method: "POST", json: { which } }).catch((err) => toast(err.message, "error"));
 	const main = h("div", { class: "shell-main" });
+	let folders = [];
+
+	const dropTarget = (el, folderId) => {
+		if (!onDropRecording) return el;
+		el.addEventListener("dragover", (e) => {
+			if (!e.dataTransfer.types.includes("text/voyage-recording")) return;
+			e.preventDefault();
+			el.classList.add("drop");
+		});
+		el.addEventListener("dragleave", () => el.classList.remove("drop"));
+		el.addEventListener("drop", (e) => {
+			e.preventDefault();
+			el.classList.remove("drop");
+			const id = e.dataTransfer.getData("text/voyage-recording");
+			if (id) onDropRecording(id, folderId);
+		});
+		return el;
+	};
+
+	const allItem = dropTarget(item("library", "All recordings", "library", () => go("#/"), badge), null);
+
+	async function refreshFolders() {
+		const data = await api("/api/folders").catch(() => ({ folders: [], total: 0 }));
+		folders = data.folders;
+		badge.hidden = !data.total;
+		badge.textContent = String(data.total);
+		folderList.replaceChildren(
+			...folders.map((f) =>
+				dropTarget(
+					h(
+						"button",
+						{ class: `nav-item${active === f.id ? " active" : ""}`, onClick: () => go(`#/folder/${f.id}`), title: f.name },
+						icon("folder"),
+						h("span", { class: "nav-label" }, f.name),
+						h("span", { class: "nav-badge" }, f.count ? String(f.count) : ""),
+					),
+					f.id,
+				),
+			),
+		);
+		onFoldersChanged?.(folders);
+		return folders;
+	}
+
 	root.append(
 		h(
 			"div",
@@ -76,15 +173,27 @@ export function shell(root, active) {
 				"aside",
 				{ class: "shell-side" },
 				h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), h("span", {}, "Voyage Loom")),
+				h("nav", { class: "nav" }, allItem, item("record", "New recording", "record", () => go("#/record"))),
 				h(
-					"nav",
-					{ class: "nav" },
-					item("library", "My recordings", "library", () => go("#/"), badge),
-					item("record", "New recording", "record", () => go("#/record")),
-					h("div", { class: "nav-title" }, "On this Mac"),
-					item("", "Recordings folder", "folder", openFolder("recordings")),
-					item("", "Exports folder", "film", openFolder("exports")),
+					"div",
+					{ class: "nav-title with-action" },
+					h("span", {}, "Folders"),
+					h(
+						"button",
+						{
+							class: "nav-add",
+							title: "New folder",
+							onClick: async () => {
+								const folder = await newFolder();
+								if (folder) await refreshFolders();
+							},
+						},
+						"+",
+					),
 				),
+				folderList,
+				h("div", { class: "nav-title" }, "On this Mac"),
+				h("nav", { class: "nav" }, item("", "Recordings folder", "folder", openFolder("recordings")), item("", "Exports folder", "film", openFolder("exports"))),
 				h("div", { class: "spacer" }),
 				footer,
 			),
@@ -93,10 +202,8 @@ export function shell(root, active) {
 	);
 	return {
 		main,
-		setCount(n) {
-			badge.hidden = !n;
-			badge.textContent = String(n);
-		},
+		refreshFolders,
+		getFolders: () => folders,
 		setFooter(...content) {
 			footer.replaceChildren(...content);
 		},
@@ -132,7 +239,7 @@ async function render() {
 	try {
 		if (parts[0] === "record") unmount = await mountRecorder(app, params);
 		else if (parts[0] === "edit" && parts[1]) unmount = await mountEditor(app, parts[1]);
-		else unmount = await mountLibrary(app);
+		else unmount = await mountLibrary(app, parts[0] === "folder" ? parts[1] : null);
 	} catch (err) {
 		console.error(err);
 		app.replaceChildren(
