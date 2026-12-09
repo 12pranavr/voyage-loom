@@ -17,6 +17,7 @@ import {
 	outputTimeline,
 } from "./lib/layout.mjs";
 import { planExport } from "./lib/render.mjs";
+import { loadShareConfig, publish, unpublish } from "./lib/share.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (name) => {
@@ -47,6 +48,7 @@ const MIME = {
 	".m4a": "audio/mp4",
 };
 
+const shareConfig = loadShareConfig(APP_DIR);
 let videoEncoder = "libx264";
 const jobs = new Map();
 
@@ -210,6 +212,7 @@ function summary(p) {
 		duration: p.duration || 0,
 		tracks: Object.keys(p.tracks || {}),
 		thumb: p.thumb ? `/media/${p.id}/${p.thumb}` : null,
+		shared: p.share ? { url: p.share.url, at: p.share.at } : null,
 		exported: p.lastExport
 			? { name: p.lastExport.name, at: p.lastExport.at, duration: p.lastExport.duration }
 			: null,
@@ -300,6 +303,30 @@ function startCapture(id) {
 		});
 		child.on("error", (err) => fail(new HttpError(500, `Could not start screen capture: ${err.message}`)));
 		child.on("close", () => fail(new HttpError(500, "Screen capture stopped before it started")));
+	});
+}
+
+// Asks the helper whether macOS allows screen recording (optionally prompting for it).
+function screenAccess(request = false) {
+	if (!nativeCaptureAvailable()) return Promise.resolve({ available: false, granted: false });
+	return new Promise((resolve) => {
+		const child = spawn(CAPTURE_BIN, [request ? "--request" : "--check"], { stdio: ["ignore", "pipe", "ignore"] });
+		let out = "";
+		const timer = setTimeout(() => child.kill(), 8000);
+		child.stdout.on("data", (d) => {
+			out += d.toString();
+		});
+		child.on("error", () => resolve({ available: true, granted: false }));
+		child.on("close", () => {
+			clearTimeout(timer);
+			let granted = false;
+			try {
+				granted = !!JSON.parse(out.trim().split("\n").pop()).granted;
+			} catch {
+				granted = false;
+			}
+			resolve({ available: true, granted });
+		});
 	});
 }
 
@@ -558,7 +585,8 @@ async function updateProject(id, body) {
 		const e = body.edit;
 		project.edit = {
 			...project.edit,
-			...e,
+			transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : project.edit.transition,
+			output: typeof e.output === "string" ? e.output.slice(0, 20) : project.edit.output,
 			segments: cleanSegments(e.segments ?? project.edit.segments, project.duration, project.tracks),
 			bubble: { ...project.edit.bubble, ...(e.bubble || {}) },
 			background: { ...project.edit.background, ...(e.background || {}) },
@@ -572,6 +600,15 @@ async function updateProject(id, body) {
 async function trashRecording(id) {
 	const dir = recDir(id);
 	if (!fs.existsSync(dir)) throw new HttpError(404, "Recording not found");
+	const project = await loadProject(id).catch(() => null);
+	if (project?.share) {
+		if (!shareConfig.enabled) throw new HttpError(409, "This recording has a share link, but sharing is not set up on this Mac, so the link cannot be removed.");
+		try {
+			await unpublish({ config: shareConfig, share: project.share });
+		} catch (err) {
+			throw new HttpError(502, `Could not take the share link down, so nothing was deleted. Check your internet and try again. (${err.message})`);
+		}
+	}
 	const trash = path.join(os.homedir(), ".Trash");
 	let target = path.join(trash, `Voyage Loom ${id}`);
 	let i = 2;
@@ -662,6 +699,67 @@ async function runExport(project, job) {
 	job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10;
 }
 
+// ---------- share links ----------
+
+function startShare(project) {
+	for (const job of jobs.values()) {
+		if (job.recording === project.id && job.kind === "share" && job.status === "running") return job;
+	}
+	const job = {
+		id: `job_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+		kind: "share",
+		recording: project.id,
+		status: "running",
+		progress: 0,
+		startedAt: Date.now(),
+	};
+	jobs.set(job.id, job);
+	runShare(project, job).catch((err) => {
+		job.status = "failed";
+		job.error = err.message || String(err);
+	});
+	return job;
+}
+
+async function runShare(project, job) {
+	const exportFile = project.lastExport?.file;
+	if (!exportFile || !fs.existsSync(exportFile)) throw new Error("Export the video first, then share it.");
+	const dir = recDir(project.id);
+	const posterFile = path.join(dir, "share-poster.jpg");
+	await runFfmpeg([
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-ss", String(Math.min(1, (project.lastExport.duration || 2) / 2)),
+		"-i", exportFile, "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3", posterFile,
+	]);
+	const share = await publish({
+		config: shareConfig,
+		project,
+		exportFile,
+		posterFile,
+		onProgress: (p) => {
+			job.progress = p;
+		},
+	});
+	await fsp.rm(posterFile, { force: true });
+	const fresh = await loadProject(project.id);
+	fresh.share = { ...share, exportAt: fresh.lastExport?.at || null, title: fresh.name };
+	await saveProject(fresh);
+	job.progress = 1;
+	job.status = "done";
+	job.url = share.url;
+	job.megabytes = Math.round(share.bytes / 1e5) / 10;
+	job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10;
+}
+
+async function stopSharing(id) {
+	const project = await loadProject(id);
+	if (!project.share) return project;
+	await unpublish({ config: shareConfig, share: project.share });
+	delete project.share;
+	await saveProject(project);
+	return project;
+}
+
 // ---------- http ----------
 
 function sendJson(res, status, data) {
@@ -737,7 +835,21 @@ async function route(req, res) {
 				exports: EXP_DIR,
 				encoder: videoEncoder,
 				nativeCapture: nativeCaptureAvailable(),
+				shareEnabled: shareConfig.enabled,
 			});
+		}
+		if (parts[1] === "permissions" && method === "GET") {
+			return sendJson(res, 200, {
+				screen: await screenAccess(false),
+				share: { enabled: shareConfig.enabled, site: shareConfig.enabled ? new URL(shareConfig.url).host : null },
+			});
+		}
+		if (parts[1] === "permissions" && parts[2] === "screen" && method === "POST") {
+			const result = await screenAccess(true);
+			if (!result.granted) {
+				spawn("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"], { stdio: "ignore" }).unref();
+			}
+			return sendJson(res, 200, result);
 		}
 		if (parts[1] === "open-screen-settings" && method === "POST") {
 			spawn("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"], { stdio: "ignore" }).unref();
@@ -809,6 +921,26 @@ async function route(req, res) {
 					throw new HttpError(422, "Every part is cut, so there is nothing to export.");
 				}
 				return sendJson(res, 202, startExport(project));
+			} else if (action === "share") {
+				if (!shareConfig.enabled) throw new HttpError(501, "Share links are not set up on this Mac yet.");
+				if (method === "POST") {
+					const project = await loadProject(id);
+					if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
+					if (!project.lastExport || !fs.existsSync(project.lastExport.file)) {
+						throw new HttpError(422, "Export the video first, then share it.");
+					}
+					return sendJson(res, 202, startShare(project));
+				}
+				if (method === "DELETE") {
+					try {
+						await stopSharing(id);
+					} catch (err) {
+						if (err instanceof HttpError) throw err;
+						throw new HttpError(502, `Could not take the link down. Check your internet and try again. (${err.message})`);
+					}
+					return sendJson(res, 200, { ok: true });
+				}
+				throw new HttpError(405, "Method not allowed");
 			} else if (action === "reveal" && method === "POST") {
 				const project = await loadProject(id);
 				const body = await readJson(req);
@@ -870,6 +1002,11 @@ const server = http.createServer(async (req, res) => {
 		if (origin && !ALLOWED_HOSTS.has(origin.replace(/^http:\/\//, ""))) {
 			throw new HttpError(403, "Forbidden");
 		}
+		// Browsers label where a request comes from. Anything started by another site is refused,
+		// which also covers a page trying to embed a recording as an image or video.
+		if (req.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "Forbidden");
+		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+		res.setHeader("X-Content-Type-Options", "nosniff");
 		await route(req, res);
 	} catch (err) {
 		const status = err instanceof HttpError ? err.status : 500;

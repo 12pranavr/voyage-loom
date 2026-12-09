@@ -328,6 +328,7 @@ export async function mountLibrary(root, folderId = null) {
 					"div",
 					{ class: "card-meta" },
 					folderName ? h("span", { class: "pill folder" }, folderName) : null,
+					rec.shared ? h("span", { class: "pill shared" }, "Shared") : null,
 					h("span", { class: `pill${rec.exported ? " done" : ""}` }, rec.exported ? "Exported" : "Not exported yet"),
 					h("span", {}, ago(rec.createdAt)),
 				),
@@ -337,6 +338,26 @@ export async function mountLibrary(root, folderId = null) {
 				{ class: "card-foot" },
 				h("button", { class: "btn small", onClick: stop(open) }, "Edit"),
 				rec.exported ? h("a", { class: "btn small ghost", href: `/watch/${rec.id}`, target: "_blank", onClick: stop(() => {}) }, "Watch") : null,
+				rec.shared
+					? h(
+							"button",
+							{
+								class: "btn small ghost",
+								title: rec.shared.url,
+								onClick: stop(async (e) => {
+									const button = e.currentTarget;
+									try {
+										await navigator.clipboard.writeText(rec.shared.url);
+										button.textContent = "Copied";
+										setTimeout(() => (button.textContent = "Copy link"), 1600);
+									} catch {
+										toast(rec.shared.url);
+									}
+								}),
+							},
+							"Copy link",
+						)
+					: null,
 				h("div", { class: "spacer" }),
 				moveBtn,
 				h("button", { class: "icon-btn plain", title: "Move to Trash", onClick: stop(remove) }, icon("trash")),

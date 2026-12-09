@@ -3,6 +3,8 @@
 //
 //   vl-capture --out <file.mp4> [--marker <text>] [--max-width 2560] [--fps 30]
 //   vl-capture --list            prints the windows it can see, for troubleshooting
+//   vl-capture --check           prints whether screen recording is allowed
+//   vl-capture --request         asks macOS for screen recording access
 //
 // It talks in JSON lines on stdout and takes "pause", "resume" and "stop" on stdin.
 // Closing stdin also stops it cleanly, so a recording is never left unfinished.
@@ -230,6 +232,17 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 }
 
 // ---------- entry ----------
+
+// --check reports whether macOS allows screen recording, without asking.
+// --request makes macOS show its prompt and add this app to the Screen Recording list.
+if CommandLine.arguments.contains("--check") || CommandLine.arguments.contains("--request") {
+	var granted = CGPreflightScreenCaptureAccess()
+	if !granted && CommandLine.arguments.contains("--request") {
+		granted = CGRequestScreenCaptureAccess()
+	}
+	emit(["granted": granted])
+	exit(0)
+}
 
 if CommandLine.arguments.contains("--list") {
 	Task {

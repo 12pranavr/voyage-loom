@@ -1,0 +1,7 @@
+{
+	"name": "voyage-loom-share",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Watch pages for videos shared from Voyage Loom."
+}

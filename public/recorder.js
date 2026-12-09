@@ -1,5 +1,6 @@
 import { api, go, h, setLeaveGuard, shell, toast } from "/app.js";
 import { LAYOUTS, SHAPES, formatTime, geometry } from "/lib/layout.mjs";
+import { checklist } from "/setup.js";
 
 const VIDEO_TYPES = [
 	"video/webm;codecs=h264",
@@ -420,9 +421,23 @@ export async function mountRecorder(root, params) {
 				: "Chrome asks which window or tab to record. The floating bubble is not in the video.";
 	}
 
+	// Shows only what still needs allowing; reloads the devices when something is granted.
+	const setupChecks = checklist({
+		compact: true,
+		onChange: async (now, before) => {
+			if (!before || demo) return;
+			if (now.camera !== before.camera || now.microphone !== before.microphone) {
+				await loadDevices();
+				await openCamera();
+				await openMic();
+			}
+		},
+	});
+
 	const setupOptions = h(
 		"div",
 		{ class: "rec-options" },
+		setupChecks.el,
 		h(
 			"section",
 			{ class: "opt-card" },
@@ -518,11 +533,21 @@ export async function mountRecorder(root, params) {
 			fillSelect(micSelect, [{ deviceId: "demo", label: "Self-test microphone" }], "demo", "No microphone");
 			return;
 		}
-		try {
-			stopStream(await navigator.mediaDevices.getUserMedia({ video: true, audio: true }));
-		} catch {
-			note.textContent =
-				"Camera or microphone access was not allowed. You can still record the screen, or allow access from the icon in Chrome's address bar and reload.";
+		const state = async (name) => {
+			try {
+				return (await navigator.permissions.query({ name })).state;
+			} catch {
+				return "prompt";
+			}
+		};
+		const video = (await state("camera")) === "granted";
+		const audio = (await state("microphone")) === "granted";
+		if (video || audio) {
+			try {
+				stopStream(await navigator.mediaDevices.getUserMedia({ video, audio }));
+			} catch {
+				// The checklist above the options explains what is missing.
+			}
 		}
 		const devices = await navigator.mediaDevices.enumerateDevices();
 		fillSelect(camSelect, devices.filter((d) => d.kind === "videoinput" && d.deviceId), prefs.get("cam", ""), "No camera");
@@ -1061,6 +1086,7 @@ export async function mountRecorder(root, params) {
 	await openCamera();
 	await openMic();
 	clearTimeout(waitingNote);
+	if (!demo) setupChecks.refresh();
 	if (note.textContent.startsWith("Still waiting")) note.textContent = "";
 	startBtn.disabled = false;
 	startBtn.textContent = "Start recording";

@@ -1,6 +1,7 @@
 import { mountEditor } from "/editor.js";
 import { mountLibrary } from "/library.js";
 import { mountRecorder } from "/recorder.js";
+import { missingCount, mountSetup, readChecks } from "/setup.js";
 
 const app = document.getElementById("app");
 let unmount = null;
@@ -54,6 +55,7 @@ const ICONS = {
 	camera: '<svg viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="10" rx="2.5"/><path d="M15 11l6-3v8l-6-3z"/></svg>',
 	move: '<svg viewBox="0 0 24 24"><path d="M3 7.500A2.500 2.500 0 0 1 5.500 5H10l2 2.500h6.500A2.500 2.500 0 0 1 21 10v7a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 17z"/><path d="M10 13.500h5M13 11l2.500 2.500L13 16"/></svg>',
 	edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.500-10.500-4-4L4 16z"/><path d="M13.500 6.500l4 4"/></svg>',
+	check: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M8.500 12.300l2.400 2.400 4.600-5"/></svg>',
 	folder: '<svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2.5h6.5A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17z"/></svg>',
 	film: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4"/></svg>',
 	trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
@@ -140,6 +142,15 @@ export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) 
 		return el;
 	};
 
+	// A dot on "Setup checklist" while a permission is still missing.
+	const setupDot = h("span", { class: "nav-dot", hidden: true, title: "Something still needs allowing" });
+	const setupItem = item("setup", "Setup checklist", "check", () => go("#/setup"), setupDot);
+	readChecks()
+		.then((checks) => {
+			setupDot.hidden = missingCount(checks) === 0;
+		})
+		.catch(() => {});
+
 	const allItem = dropTarget(item("library", "All recordings", "library", () => go("#/"), badge), null);
 
 	async function refreshFolders() {
@@ -193,7 +204,7 @@ export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) 
 				),
 				folderList,
 				h("div", { class: "nav-title" }, "On this Mac"),
-				h("nav", { class: "nav" }, item("", "Recordings folder", "folder", openFolder("recordings")), item("", "Exports folder", "film", openFolder("exports"))),
+				h("nav", { class: "nav" }, item("", "Recordings folder", "folder", openFolder("recordings")), item("", "Exports folder", "film", openFolder("exports")), setupItem),
 				h("div", { class: "spacer" }),
 				footer,
 			),
@@ -238,6 +249,7 @@ async function render() {
 	window.scrollTo(0, 0);
 	try {
 		if (parts[0] === "record") unmount = await mountRecorder(app, params);
+		else if (parts[0] === "setup") unmount = await mountSetup(app);
 		else if (parts[0] === "edit" && parts[1]) unmount = await mountEditor(app, parts[1]);
 		else unmount = await mountLibrary(app, parts[0] === "folder" ? parts[1] : null);
 	} catch (err) {

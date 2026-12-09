@@ -21,9 +21,34 @@ Your own screen recorder and editor. No time limit, and every recording stays on
    Drag across the timeline to select a range (hold Shift to add more ranges, or press **I** and **O**
    to mark a start and an end), then press **1**, **2** or **3** for "Screen + me", "Me full screen"
    or "Screen only", or **X** to cut it. You can also pick a tool first and drag where you want it.
-6. Press **Export video** to get an MP4.
+6. Press **Export video** to get an MP4. **Full screen** (or F) shows the preview on its own.
+7. Press **Share** to upload the exported video and get a link (see Share links below).
 
 To shut it down, double-click **Stop Voyage Loom.command**.
+
+## First-time setup
+
+Open **Setup checklist** in the sidebar. It shows what still needs allowing (camera, microphone,
+screen recording) with a button for each. The New recording screen shows the same reminders until
+everything is allowed.
+
+## Share links
+
+Sharing is optional and nothing is uploaded until you press **Share** on an exported video.
+The video goes to a Vercel Blob store and plays from a small watch site (the `share/` folder),
+at a link that is not listed anywhere. **Stop sharing** deletes the uploaded copy and the link
+stops working within a couple of minutes. Deleting a shared recording also takes its link down.
+
+To connect a fresh copy of this app to your own Vercel account:
+
+1. `cd share && vercel link` and create a project, then `vercel blob create-store <name> --access public --yes`.
+2. Add `BLOB_BASE` (the store's public address) to the project's environment variables and run `vercel deploy --prod`.
+3. In the app folder, create a file named `.env` with `SHARE_URL=https://<your-project>.vercel.app` and
+   `BLOB_READ_WRITE_TOKEN=<the store's token>`. This file is never committed.
+
+## Tests
+
+`npm test` checks the timeline, layout and export planning.
 
 ## Folders
 

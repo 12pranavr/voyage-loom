@@ -618,3 +618,37 @@ body.dragging-card .folder-nav .nav-item, body.dragging-card .nav > .nav-item:fi
 html { background: #f5f5f2; }
 .theme-light .card-meta { flex-wrap: wrap; row-gap: 6px; }
 .pill { white-space: nowrap; }
+
+/* ---------- share links ---------- */
+.pill.shared { background: #e3edff; color: #2454c7; }
+.btn.shared { border-color: #b9cdfb; background: #eef3ff; color: #2454c7; }
+.link-field { font-variant-numeric: tabular-nums; font-size: 14px; }
+
+/* ---------- editor: full-screen preview ---------- */
+.transport-end { display: flex; align-items: center; gap: 12px; }
+.ed-center:fullscreen { border: 0; border-radius: 0; background: #0b0c0f; color: #f2f1ed; }
+.ed-center:fullscreen .ed-stage { padding: 0; }
+.ed-center:fullscreen .stage { border-radius: 0; box-shadow: none; }
+.ed-center:fullscreen .ed-transport { padding: 10px 24px 14px; background: #0b0c0f; }
+.ed-center:fullscreen .clock-total, .ed-center:fullscreen .length-label { color: #9a9ca3; }
+.ed-center:fullscreen .play-btn { background: #f2f1ed; color: #0b0c0f; }
+.ed-center:fullscreen .skip-btn { background: #1b1e25; border-color: #2c303a; color: #d5d7dd; }
+
+/* ================= setup checklist ================= */
+.checklist { display: flex; flex-direction: column; gap: 10px; }
+.checklist.compact { padding: 14px; border-radius: 14px; border: 1px solid #f1d2a8; background: #fff8ec; }
+.check-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+.check-head strong { font-size: 15px; }
+.check-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); }
+.checklist.compact .check-row { padding: 10px 12px; }
+.check-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; flex: none; font-weight: 700; background: var(--panel-2); color: var(--muted); }
+.check-row.ok .check-mark { background: #e3f6ec; color: #13804c; }
+.check-row.todo .check-mark { background: #ffe9d2; color: #b45a09; }
+.check-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.check-text span { color: var(--muted); font-size: 13px; }
+.check-optional { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 11px; font-weight: 600; }
+.lead { font-size: 15px; color: var(--muted); margin: 0 0 18px; max-width: 620px; }
+.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.checklist.compact .check-row { flex-wrap: wrap; row-gap: 10px; }
+.checklist.compact .check-text { flex: 1 1 220px; }
+.checklist.compact .check-row > .btn-group, .checklist.compact .check-row > .btn { margin-left: 42px; }

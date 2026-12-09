@@ -43,6 +43,8 @@ export async function mountEditor(root, id) {
 	edit.segments = mergeSame(cleanSegments(edit.segments, duration, tracks));
 	let name = project.name;
 	let lastExport = project.lastExport || null;
+	let share = project.share || null;
+	const appInfo = await api("/api/info").catch(() => ({}));
 	let t = 0;
 	let playing = false;
 	let sel = []; // selected time ranges: [{ a, b }]
@@ -727,6 +729,17 @@ export async function mountEditor(root, id) {
 		playBtn.textContent = playing ? "❚❚" : "▶";
 		playBtn.classList.toggle("on", playing);
 	}
+	// Full screen shows just the preview and the playback controls.
+	const fullBtn = h("button", { class: "skip-btn", title: "Watch the preview full screen (F)" }, "Full screen");
+	const toggleFull = () => {
+		if (document.fullscreenElement) document.exitFullscreen();
+		else centerEl.requestFullscreen().catch(() => toast("Full screen is not available in this browser window.", "error"));
+	};
+	fullBtn.addEventListener("click", toggleFull);
+	const onFullChange = () => {
+		fullBtn.textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
+	};
+	document.addEventListener("fullscreenchange", onFullChange);
 	const jump = (seconds) => () => {
 		seek(t + seconds);
 		renderActions();
@@ -742,7 +755,7 @@ export async function mountEditor(root, id) {
 			playBtn,
 			h("button", { class: "skip-btn", title: "Forward 5 seconds (Shift + →)", onClick: jump(5) }, "+5s"),
 		),
-		h("div", { class: "transport-end" }, lengthLabel),
+		h("div", { class: "transport-end" }, lengthLabel, fullBtn),
 	);
 
 	const actions = h("div", { class: "actions" });
@@ -974,6 +987,7 @@ export async function mountEditor(root, id) {
 			group(
 				"Playback",
 				row(["Space"], "Play or pause"),
+				row(["F"], "Full screen preview"),
 				row(["←", "→"], "Move 1 second"),
 				row(["Shift", "←"], "Move 5 seconds"),
 				row(["Option", "←"], "Move 1 frame"),
@@ -1056,7 +1070,7 @@ export async function mountEditor(root, id) {
 			}
 			if (job.status === "failed") throw new Error(job.error || "Export failed");
 			if (job.status === "done") {
-				lastExport = { name: job.name };
+				await refreshMeta();
 				watchLink.hidden = false;
 				showModal(
 					h("h2", {}, "Your video is ready"),
@@ -1067,6 +1081,9 @@ export async function mountEditor(root, id) {
 						{ class: "btn-row" },
 						h("button", { class: "btn primary", onClick: () => api(`/api/recordings/${id}/reveal`, { method: "POST", json: { what: "export" } }) }, "Show in Finder"),
 						h("a", { class: "btn", href: `/watch/${id}`, target: "_blank" }, "Watch"),
+						appInfo.shareEnabled
+							? h("button", { class: "btn", onClick: openShare }, share ? "Update share link" : "Create share link")
+							: null,
 						h("button", { class: "btn ghost", onClick: closeModal }, "Close"),
 					),
 				);
@@ -1083,6 +1100,120 @@ export async function mountEditor(root, id) {
 	}
 	exportBtn.addEventListener("click", runExport);
 
+	// ---------- share link ----------
+	const shareBtn = h("button", { class: "btn" }, "Share");
+
+	async function refreshMeta() {
+		const fresh = await api(`/api/recordings/${id}`);
+		lastExport = fresh.lastExport || null;
+		share = fresh.share || null;
+		shareBtn.textContent = share ? "Shared" : "Share";
+		shareBtn.classList.toggle("shared", !!share);
+	}
+
+	async function copyLink(button) {
+		try {
+			await navigator.clipboard.writeText(share.url);
+			button.textContent = "Copied";
+			setTimeout(() => (button.textContent = "Copy link"), 1600);
+		} catch {
+			toast("Could not copy automatically. Select the link and copy it.");
+		}
+	}
+
+	function openShare() {
+		if (!appInfo.shareEnabled) {
+			showModal(
+				h("h2", {}, "Share links are not set up"),
+				h("p", { class: "muted" }, "This Mac has no share site connected yet."),
+				h("button", { class: "btn", onClick: closeModal }, "Close"),
+			);
+			return;
+		}
+		if (!lastExport) {
+			showModal(
+				h("h2", {}, "Export first"),
+				h("p", { class: "muted" }, "A share link plays your finished video, so export it once, then share."),
+				h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: runExport }, "Export video"), h("button", { class: "btn ghost", onClick: closeModal }, "Close")),
+			);
+			return;
+		}
+		if (share) {
+			const outdated = lastExport.at && share.exportAt && lastExport.at !== share.exportAt;
+			const copy = h("button", { class: "btn primary" }, "Copy link");
+			copy.addEventListener("click", () => copyLink(copy));
+			showModal(
+				h("h2", {}, "Anyone with this link can watch"),
+				h("input", { type: "text", class: "link-field", readOnly: true, value: share.url, onFocus: (ev) => ev.target.select() }),
+				outdated
+					? h("p", { class: "muted small" }, "You exported a newer version since sharing. The link still plays the older one until you update it.")
+					: h("p", { class: "muted small" }, `Shared ${new Date(share.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}. The link is not listed anywhere; only people you send it to can open it.`),
+				h(
+					"div",
+					{ class: "btn-row" },
+					copy,
+					h("a", { class: "btn", href: share.url, target: "_blank" }, "Open"),
+					outdated ? h("button", { class: "btn", onClick: runShare }, "Update shared video") : null,
+					h("div", { class: "spacer" }),
+					h("button", { class: "btn ghost danger-ghost", onClick: stopSharing }, "Stop sharing"),
+				),
+				h("button", { class: "btn ghost", onClick: closeModal }, "Close"),
+			);
+			return;
+		}
+		showModal(
+			h("h2", {}, "Create a share link"),
+			h(
+				"p",
+				{ class: "muted" },
+				`This uploads your exported video (${lastExport.name}) to your Vercel storage and gives you a link. Anyone with the link can watch and download it. Your raw recording stays on this Mac.`,
+			),
+			h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: runShare }, "Upload and create link"), h("button", { class: "btn ghost", onClick: closeModal }, "Cancel")),
+		);
+	}
+
+	async function runShare() {
+		const bar = h("div", { class: "progress-fill" });
+		const label = h("p", { class: "muted" }, "Starting upload…");
+		showModal(h("h2", {}, "Uploading your video"), h("div", { class: "progress" }, bar), label);
+		try {
+			await flushSave();
+			let job = await api(`/api/recordings/${id}/share`, { method: "POST" });
+			while (job.status === "running" && !disposed) {
+				bar.style.width = `${Math.round(job.progress * 100)}%`;
+				label.textContent = `${Math.round(job.progress * 100)}% uploaded`;
+				await new Promise((r) => setTimeout(r, 400));
+				job = await api(`/api/jobs/${job.id}`);
+			}
+			if (job.status === "failed") throw new Error(job.error || "Upload failed");
+			await refreshMeta();
+			openShare();
+		} catch (err) {
+			showModal(
+				h("h2", {}, "The upload did not finish"),
+				h("pre", { class: "error-text" }, err.message),
+				h("button", { class: "btn", onClick: closeModal }, "Close"),
+			);
+		}
+	}
+
+	async function stopSharing() {
+		if (!confirm("Stop sharing this video?\n\nThe link will stop working for everyone and the uploaded copy is deleted. Your recording and export on this Mac are not touched.")) return;
+		try {
+			await api(`/api/recordings/${id}/share`, { method: "DELETE" });
+			await refreshMeta();
+			closeModal();
+			toast("Sharing stopped. The link no longer works.");
+		} catch (err) {
+			toast(err.message, "error");
+		}
+	}
+	shareBtn.addEventListener("click", openShare);
+	if (share) {
+		shareBtn.textContent = "Shared";
+		shareBtn.classList.add("shared");
+	}
+
 	// ---------- page ----------
 	const nameInput = h("input", {
 		class: "name-input", type: "text", value: name, maxLength: 120, title: "Rename",
@@ -1091,6 +1222,7 @@ export async function mountEditor(root, id) {
 			scheduleSave();
 		},
 	});
+	const centerEl = h("div", { class: "ed-center" }, h("div", { class: "ed-stage" }, canvas), transport);
 	const watchLink = h("a", { class: "btn ghost", href: `/watch/${id}`, target: "_blank", hidden: !lastExport }, "Last export");
 
 	root.append(
@@ -1112,12 +1244,13 @@ export async function mountEditor(root, id) {
 				saveLabel,
 				h("div", { class: "spacer" }),
 				watchLink,
+				appInfo.shareEnabled ? shareBtn : null,
 				exportBtn,
 			),
 			h(
 				"div",
 				{ class: "ed-body" },
-				h("div", { class: "ed-center" }, h("div", { class: "ed-stage" }, canvas), transport),
+				centerEl,
 				sidebar,
 			),
 			h("div", { class: "ed-timeline" }, tools, scroller, hint),
@@ -1157,6 +1290,8 @@ export async function mountEditor(root, id) {
 			pickTool("arrow");
 		} else if (key === "x") {
 			pickTool("cut");
+		} else if (key === "f") {
+			toggleFull();
 		} else if (key === "i") {
 			markIn();
 		} else if (key === "o") {
@@ -1200,6 +1335,8 @@ export async function mountEditor(root, id) {
 		disposed = true;
 		cancelAnimationFrame(raf);
 		resizeWatch.disconnect();
+		document.removeEventListener("fullscreenchange", onFullChange);
+		if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 		window.removeEventListener("keydown", onKey);
 		for (const m of Object.values(media)) {
 			m.el.pause();
