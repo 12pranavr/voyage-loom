@@ -1,7 +1,7 @@
 // vl-capture: records one display to an MP4 while leaving chosen windows
 // (the Voyage Loom floating bubble) out of the picture.
 //
-//   vl-capture --out <file.mp4> [--marker <text>] [--max-width 2560] [--fps 30]
+//   vl-capture --out <file.mp4> [--marker <text>] [--max-width 2560] [--fps 30] [--bitrate 10000000]
 //   vl-capture --list            prints the windows it can see, for troubleshooting
 //   vl-capture --check           prints whether screen recording is allowed
 //   vl-capture --request         asks macOS for screen recording access
@@ -46,6 +46,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 	let outURL: URL
 	let fps: Int
 	let maxWidth: Int
+	let bitrate: Int
 	let queue = DispatchQueue(label: "voyage-loom.capture")
 
 	var stream: SCStream?
@@ -61,10 +62,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 	var hiddenIDs = Set<CGWindowID>()
 	var frames = 0
 
-	init(outURL: URL, fps: Int, maxWidth: Int) {
+	init(outURL: URL, fps: Int, maxWidth: Int, bitrate: Int) {
 		self.outURL = outURL
 		self.fps = fps
 		self.maxWidth = maxWidth
+		self.bitrate = bitrate
 	}
 
 	func start() async throws {
@@ -109,7 +111,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 				AVVideoWidthKey: width,
 				AVVideoHeightKey: height,
 				AVVideoCompressionPropertiesKey: [
-					AVVideoAverageBitRateKey: 10_000_000,
+					AVVideoAverageBitRateKey: bitrate,
 					AVVideoExpectedSourceFrameRateKey: fps,
 					AVVideoMaxKeyFrameIntervalKey: fps * 2,
 					AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -282,7 +284,8 @@ if !CGPreflightScreenCaptureAccess() {
 let recorder = Recorder(
 	outURL: URL(fileURLWithPath: outPath),
 	fps: Int(argument("fps") ?? "") ?? 30,
-	maxWidth: Int(argument("max-width") ?? "") ?? 2560)
+	maxWidth: Int(argument("max-width") ?? "") ?? 2560,
+	bitrate: Int(argument("bitrate") ?? "") ?? 10_000_000)
 
 Task {
 	do {

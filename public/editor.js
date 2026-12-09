@@ -1098,7 +1098,87 @@ export async function mountEditor(root, id) {
 			exportBtn.disabled = false;
 		}
 	}
-	exportBtn.addEventListener("click", runExport);
+	// Asks how to export first, then runs it. Choices are remembered with the recording.
+	function openExport() {
+		if (!tl.kept.length) {
+			toast("Every part is cut, so there is nothing to export.", "error");
+			return;
+		}
+		const pick = { output: OUTPUTS[edit.output] ? edit.output : "1080p", fps: edit.fps === 60 ? 60 : 30, quality: edit.quality === "high" ? "high" : "standard" };
+		const body = h("div", { class: "export-options" });
+		const source = tracks.screen || tracks.camera;
+		const render = () => {
+			const out = OUTPUTS[pick.output];
+			const megabits = Math.max(6, Math.round(((out.width * out.height) / (1920 * 1080)) * 10 * (pick.fps === 60 ? 1.4 : 1) * (pick.quality === "high" ? 1.6 : 1)));
+			const megabytes = Math.round((megabits * tl.duration) / 8);
+			const upscaled = source && out.width > source.width * 1.15 && out.height > source.height * 1.15;
+			const row = (label, options, key) =>
+				h(
+					"div",
+					{ class: "row" },
+					h("span", { class: "label" }, label),
+					h(
+						"div",
+						{ class: "choice" },
+						options.map(([value, text]) =>
+							h(
+								"button",
+								{
+									class: pick[key] === value ? "active" : "",
+									onClick: () => {
+										pick[key] = value;
+										render();
+									},
+								},
+								text,
+							),
+						),
+					),
+				);
+			body.replaceChildren(
+				row("Resolution", [["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"]], "output"),
+				row("Shape", [[["1080p", "1440p", "4k"].includes(pick.output) ? pick.output : "1080p", "Wide 16:9"], ["vertical", "Vertical 9:16"], ["square", "Square"]], "output"),
+				row("Frame rate", [[30, "30 fps"], [60, "60 fps"]], "fps"),
+				row("Quality", [["standard", "Standard"], ["high", "High"]], "quality"),
+				h(
+					"p",
+					{ class: "muted small" },
+					`${out.width} × ${out.height}, ${pick.fps} fps, about ${megabytes >= 1000 ? `${(megabytes / 1000).toFixed(1)} GB` : `${Math.max(1, megabytes)} MB`} for ${formatTime(tl.duration)}.`,
+				),
+				upscaled
+					? h("p", { class: "muted small warn" }, `This recording was captured at ${source.width} × ${source.height}, so ${out.label.split(" ")[0]} will be a bigger file but not sharper. For true 4K, record with Sharpness set to 4K.`)
+					: null,
+			);
+		};
+		render();
+		showModal(
+			h("h2", {}, "Export video"),
+			body,
+			h(
+				"div",
+				{ class: "btn-row end" },
+				h("button", { class: "btn ghost", onClick: closeModal }, "Cancel"),
+				h(
+					"button",
+					{
+						class: "btn primary",
+						onClick: () => {
+							if (pick.output !== edit.output || pick.fps !== (edit.fps || 30) || pick.quality !== (edit.quality || "standard")) {
+								commit(() => {
+									edit.output = pick.output;
+									edit.fps = pick.fps;
+									edit.quality = pick.quality;
+								});
+							}
+							runExport();
+						},
+					},
+					"Export",
+				),
+			),
+		);
+	}
+	exportBtn.addEventListener("click", openExport);
 
 	// ---------- share link ----------
 	const shareBtn = h("button", { class: "btn" }, "Share");
@@ -1134,7 +1214,7 @@ export async function mountEditor(root, id) {
 			showModal(
 				h("h2", {}, "Export first"),
 				h("p", { class: "muted" }, "A share link plays your finished video, so export it once, then share."),
-				h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: runExport }, "Export video"), h("button", { class: "btn ghost", onClick: closeModal }, "Close")),
+				h("div", { class: "btn-row" }, h("button", { class: "btn primary", onClick: openExport }, "Export video"), h("button", { class: "btn ghost", onClick: closeModal }, "Close")),
 			);
 			return;
 		}

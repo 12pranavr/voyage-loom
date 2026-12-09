@@ -53,6 +53,14 @@ To connect a fresh copy of this app to your own Vercel account:
 
 `npm test` checks the timeline, layout and export planning.
 
+## Quality
+
+- **When recording:** Sharpness (1080p, 1440p or 4K) and Smoothness (30 or 60 fps). The screen is never
+  recorded larger than it really is, so on a 3024 × 1964 MacBook display "4K" records every pixel.
+- **When exporting:** the Export dialog asks for resolution (1080p, 1440p, 4K), shape (wide, vertical,
+  square), frame rate and quality, and shows the expected file size. It warns when the export is larger
+  than what was recorded, since that makes a bigger file but not a sharper one.
+
 ## Folders
 
 Make folders (Tata, YouTube, Instagram…) with the **+** next to Folders in the sidebar. Move a video

@@ -256,11 +256,29 @@ const CAPTURE_BIN = path.join(APP_DIR, "bin", "vl-capture");
 const captures = new Map();
 const nativeCaptureAvailable = () => process.platform === "darwin" && fs.existsSync(CAPTURE_BIN);
 
-function startCapture(id) {
+// How sharp and how smooth the whole-screen capture is.
+const CAPTURE_QUALITY = {
+	"1080p": { width: 1920, bitrate: 8_000_000 },
+	"1440p": { width: 2560, bitrate: 12_000_000 },
+	"4k": { width: 3840, bitrate: 22_000_000 },
+};
+
+function startCapture(id, options = {}) {
 	const dir = recDir(id);
 	if (captures.has(id)) throw new HttpError(409, "This recording is already capturing the screen");
 	if (!nativeCaptureAvailable()) throw new HttpError(501, "Whole-screen capture is not installed");
-	const child = spawn(CAPTURE_BIN, ["--out", path.join(dir, "screen.native.mp4")], { stdio: ["pipe", "pipe", "pipe"] });
+	const quality = CAPTURE_QUALITY[options.quality] || CAPTURE_QUALITY["1440p"];
+	const fps = options.fps === 60 ? 60 : 30;
+	const child = spawn(
+		CAPTURE_BIN,
+		[
+			"--out", path.join(dir, "screen.native.mp4"),
+			"--max-width", String(quality.width),
+			"--fps", String(fps),
+			"--bitrate", String(Math.round(quality.bitrate * (fps === 60 ? 1.4 : 1))),
+		],
+		{ stdio: ["pipe", "pipe", "pipe"] },
+	);
 	const capture = { child, closed: new Promise((resolve) => child.on("close", resolve)) };
 	captures.set(id, capture);
 	child.on("close", () => captures.delete(id));
@@ -587,6 +605,8 @@ async function updateProject(id, body) {
 			...project.edit,
 			transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : project.edit.transition,
 			output: typeof e.output === "string" ? e.output.slice(0, 20) : project.edit.output,
+			fps: e.fps === 60 || e.fps === 30 ? e.fps : project.edit.fps || 30,
+			quality: e.quality === "high" || e.quality === "standard" ? e.quality : project.edit.quality || "standard",
 			segments: cleanSegments(e.segments ?? project.edit.segments, project.duration, project.tracks),
 			bubble: { ...project.edit.bubble, ...(e.bubble || {}) },
 			background: { ...project.edit.background, ...(e.background || {}) },
@@ -906,7 +926,7 @@ async function route(req, res) {
 			} else if (action === "capture" && method === "POST") {
 				const project = await loadProject(id);
 				if (project.status !== "recording") throw new HttpError(409, "This recording is not in progress");
-				if (parts[4] === "start") return sendJson(res, 200, await startCapture(id));
+				if (parts[4] === "start") return sendJson(res, 200, await startCapture(id, await readJson(req)));
 				if (parts[4] === "pause" || parts[4] === "resume") return sendJson(res, 200, { ok: tellCapture(id, parts[4]) });
 				if (parts[4] === "stop") {
 					await stopCapture(id);

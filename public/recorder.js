@@ -10,6 +10,12 @@ const VIDEO_TYPES = [
 	"video/mp4",
 ];
 const AUDIO_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+// Recording sharpness. The screen is never recorded larger than it really is.
+const QUALITY = {
+	"1080p": { label: "1080p", width: 1920, height: 1200, screenBits: 8_000_000, cameraWidth: 1920, cameraBits: 6_000_000 },
+	"1440p": { label: "1440p", width: 2560, height: 1600, screenBits: 12_000_000, cameraWidth: 1920, cameraBits: 6_000_000 },
+	"4k": { label: "4K", width: 3840, height: 2400, screenBits: 22_000_000, cameraWidth: 3840, cameraBits: 14_000_000 },
+};
 const CORNERS = { tl: "Top left", tr: "Top right", bl: "Bottom left", br: "Bottom right" };
 const pickType = (list) => list.find((t) => MediaRecorder.isTypeSupported(t)) || "";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -174,6 +180,8 @@ export async function mountRecorder(root, params) {
 	let nativeScreen = false; // the Mac helper is recording the screen (bubble left out)
 	let nativeOk = false;
 	let screenMode = prefs.get("screenMode", "whole"); // whole | pick
+	let quality = QUALITY[prefs.get("quality", "1440p")] ? prefs.get("quality", "1440p") : "1440p";
+	let fps = prefs.get("fps", "30") === "60" ? 60 : 30;
 	let float = null; // the floating bubble window
 	let floatRect = null;
 	let wholeScreen = false;
@@ -390,6 +398,48 @@ export async function mountRecorder(root, params) {
 		pvBubble.addEventListener("pointerup", up);
 	});
 
+	const qualityChoice = h("div", { class: "choice" });
+	const fpsChoice = h("div", { class: "choice" });
+	const qualityNote = h("p", { class: "muted small" });
+	function renderQuality() {
+		const pick = (container, options, current, onPick) =>
+			container.replaceChildren(
+				...options.map(([value, label]) =>
+					h(
+						"button",
+						{
+							class: value === current ? "active" : "",
+							onClick: (e) => {
+								e.preventDefault();
+								if (value !== current) onPick(value);
+							},
+						},
+						label,
+					),
+				),
+			);
+		pick(qualityChoice, Object.entries(QUALITY).map(([k, q]) => [k, q.label]), quality, (value) => {
+			const cameraChanged = QUALITY[value].cameraWidth !== QUALITY[quality].cameraWidth;
+			quality = value;
+			prefs.set("quality", value);
+			renderQuality();
+			if (cameraChanged && !demo) openCamera();
+		});
+		pick(fpsChoice, [[30, "30 fps"], [60, "60 fps"]], fps, (value) => {
+			fps = value;
+			prefs.set("fps", String(value));
+			renderQuality();
+		});
+		// What this Mac's screen can actually give.
+		const realWidth = Math.round(window.screen.width * (window.devicePixelRatio || 1));
+		const realHeight = Math.round(window.screen.height * (window.devicePixelRatio || 1));
+		const got = Math.min(realWidth, QUALITY[quality].width);
+		qualityNote.textContent =
+			got < QUALITY[quality].width
+				? `Your screen is ${realWidth} × ${realHeight}, so ${QUALITY[quality].label} records every pixel of it (${got} wide). ${fps === 60 ? "60 fps is smoother but makes bigger files." : ""}`
+				: `Records the screen ${got} pixels wide. ${fps === 60 ? "60 fps is smoother but makes bigger files." : "Pick 4K for the sharpest text."}`;
+	}
+
 	const modeChoice = h("div", { class: "choice" });
 	const modeNote = h("p", { class: "muted small" });
 	const modeRow = h("div", { class: "mode-row", hidden: true }, modeChoice, modeNote);
@@ -444,6 +494,9 @@ export async function mountRecorder(root, params) {
 			h("h3", {}, "What to record"),
 			h("label", { class: "row check" }, useScreen, h("span", {}, "Record my screen")),
 			modeRow,
+			h("div", { class: "row" }, h("span", { class: "label" }, "Sharpness"), qualityChoice),
+			h("div", { class: "row" }, h("span", { class: "label" }, "Smoothness"), fpsChoice),
+			qualityNote,
 			h("label", { class: "row" }, h("span", { class: "label" }, "Camera"), camSelect),
 			h(
 				"label",
@@ -564,8 +617,8 @@ export async function mountRecorder(root, params) {
 					: await navigator.mediaDevices.getUserMedia({
 							video: {
 								deviceId: { exact: camSelect.value },
-								width: { ideal: 1920 },
-								height: { ideal: 1080 },
+								width: { ideal: QUALITY[quality].cameraWidth },
+								height: { ideal: Math.round((QUALITY[quality].cameraWidth * 9) / 16) },
 								frameRate: { ideal: 30 },
 							},
 						});
@@ -792,7 +845,7 @@ export async function mountRecorder(root, params) {
 		const screenRequest =
 			wantScreen && !demo && !nativeScreen
 				? navigator.mediaDevices.getDisplayMedia({
-						video: { frameRate: { ideal: 30, max: 30 }, width: { max: 2560 }, height: { max: 1600 } },
+						video: { frameRate: { ideal: fps, max: fps }, width: { max: QUALITY[quality].width }, height: { max: QUALITY[quality].height } },
 						audio: true,
 						systemAudio: "include",
 						selfBrowserSurface: "exclude",
@@ -823,7 +876,7 @@ export async function mountRecorder(root, params) {
 			plan.push({
 				track: "screen",
 				stream: new MediaStream(screenStream.getVideoTracks()),
-				options: { mimeType: videoType, videoBitsPerSecond: 10_000_000 },
+				options: { mimeType: videoType, videoBitsPerSecond: Math.round(QUALITY[quality].screenBits * (fps === 60 ? 1.4 : 1)) },
 			});
 			if (screenStream.getAudioTracks().length) {
 				plan.push({
@@ -837,7 +890,7 @@ export async function mountRecorder(root, params) {
 			plan.push({
 				track: "camera",
 				stream: new MediaStream(camStream.getVideoTracks()),
-				options: { mimeType: videoType, videoBitsPerSecond: 6_000_000 },
+				options: { mimeType: videoType, videoBitsPerSecond: QUALITY[quality].cameraBits },
 			});
 		}
 		if (micStream) {
@@ -894,7 +947,7 @@ export async function mountRecorder(root, params) {
 
 		if (nativeScreen) {
 			try {
-				const capture = await api(`/api/recordings/${recordingId}/capture/start`, { method: "POST" });
+				const capture = await api(`/api/recordings/${recordingId}/capture/start`, { method: "POST", json: { quality, fps } });
 				startedAt.screen = capture.wall;
 			} catch (err) {
 				backToSetup();
@@ -1080,6 +1133,7 @@ export async function mountRecorder(root, params) {
 		}
 	}, 4000);
 	renderBubble();
+	renderQuality();
 	nativeOk = await api("/api/info").then((info) => !!info.nativeCapture).catch(() => false);
 	renderMode();
 	await loadDevices();
