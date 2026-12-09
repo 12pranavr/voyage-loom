@@ -1,4 +1,4 @@
-import { api, go, h, setLeaveGuard, shell, toast } from "/app.js";
+import { api, fill, go, h, setLeaveGuard, shell, toast } from "/app.js";
 import { LAYOUTS, SHAPES, formatTime, geometry } from "/lib/layout.mjs";
 import { checklist } from "/setup.js";
 
@@ -317,7 +317,7 @@ export async function mountRecorder(root, params) {
 		bubbleCard.hidden = !(hasScreen && hasCam);
 		bubbleControls.classList.toggle("off", !bubble.on);
 		sizeValue.textContent = `${Math.round(bubble.size * 100)}%`;
-		cornerPick.replaceChildren(
+		fill(cornerPick, 
 			...Object.keys(CORNERS).map((c) =>
 				h("button", {
 					class: `corner ${c}${!bubble.pos && bubble.corner === c ? " active" : ""}`,
@@ -332,7 +332,7 @@ export async function mountRecorder(root, params) {
 				}),
 			),
 		);
-		shapeChoice.replaceChildren(
+		fill(shapeChoice, 
 			...Object.entries(SHAPES).map(([key, shape]) =>
 				h(
 					"button",
@@ -406,7 +406,7 @@ export async function mountRecorder(root, params) {
 	const qualityNote = h("p", { class: "muted small" });
 	function renderQuality() {
 		const pick = (container, options, current, onPick) =>
-			container.replaceChildren(
+			fill(container, 
 				...options.map(([value, label]) =>
 					h(
 						"button",
@@ -448,7 +448,7 @@ export async function mountRecorder(root, params) {
 	const modeRow = h("div", { class: "mode-row", hidden: true }, modeChoice, modeNote);
 	function renderMode() {
 		modeRow.hidden = !nativeOk || !useScreen.checked;
-		modeChoice.replaceChildren(
+		fill(modeChoice, 
 			...[
 				["whole", "Whole screen"],
 				["pick", "A window or tab"],
@@ -565,7 +565,7 @@ export async function mountRecorder(root, params) {
 	);
 	frame.refreshFolders().then((folders) => {
 		const wanted = params.get("folder") || "";
-		folderSelect.replaceChildren(
+		fill(folderSelect, 
 			h("option", { value: "" }, "No folder"),
 			...folders.map((f) => h("option", { value: f.id, selected: f.id === wanted }, f.name)),
 		);
@@ -575,7 +575,7 @@ export async function mountRecorder(root, params) {
 	const stopStream = (stream) => stream?.getTracks().forEach((t) => t.stop());
 
 	function fillSelect(select, devices, saved, offLabel) {
-		select.replaceChildren(h("option", { value: "off" }, offLabel));
+		fill(select, h("option", { value: "off" }, offLabel));
 		devices.forEach((d, i) => {
 			select.append(h("option", { value: d.deviceId }, d.label || `Device ${i + 1}`));
 		});
@@ -615,16 +615,31 @@ export async function mountRecorder(root, params) {
 		camStream = null;
 		if (camSelect.value !== "off") {
 			try {
+				// Always ask for a normal wide 16:9 picture. Asking for more than the camera has
+				// can make Chrome hand back a tall, cropped picture instead.
 				camStream = demo
 					? demo.camera
 					: await navigator.mediaDevices.getUserMedia({
 							video: {
 								deviceId: { exact: camSelect.value },
-								width: { ideal: QUALITY[quality].cameraWidth },
-								height: { ideal: Math.round((QUALITY[quality].cameraWidth * 9) / 16) },
+								width: { ideal: 1920 },
+								height: { ideal: 1080 },
+								aspectRatio: { ideal: 16 / 9 },
 								frameRate: { ideal: 30 },
 							},
 						});
+				if (!demo) {
+					const track = camStream.getVideoTracks()[0];
+					const caps = track.getCapabilities?.() || {};
+					// Only go to 4K when this camera really has it.
+					if (quality === "4k" && caps.width?.max >= 3840 && caps.height?.max >= 2160) {
+						await track.applyConstraints({ width: { ideal: 3840 }, height: { ideal: 2160 }, aspectRatio: { ideal: 16 / 9 } }).catch(() => {});
+					}
+					const got = track.getSettings();
+					if (got.height > got.width) {
+						await track.applyConstraints({ width: { exact: 1920 }, height: { exact: 1080 } }).catch(() => {});
+					}
+				}
 			} catch (err) {
 				toast(`Could not open that camera: ${err.message}`, "error");
 				camSelect.value = "off";
@@ -796,7 +811,7 @@ export async function mountRecorder(root, params) {
 		float.stop.disabled = !live;
 		const both = uploaders.screen && uploaders.camera;
 		float.layoutRow.hidden = !live || !both;
-		float.layoutRow.replaceChildren(
+		fill(float.layoutRow, 
 			...(both
 				? Object.entries({ bubble: "Both", camera: "Me", screen: "Screen" }).map(([key, label]) =>
 						float.el("button", { className: currentLayout === key ? "on" : "", title: LAYOUTS[key].label, onclick: () => markLayout(key) }, label),
@@ -817,7 +832,7 @@ export async function mountRecorder(root, params) {
 	function renderLayoutButtons() {
 		const both = uploaders.screen && uploaders.camera;
 		layoutBox.hidden = !both;
-		layoutBtns.replaceChildren(
+		fill(layoutBtns, 
 			...(both
 				? Object.entries(LAYOUTS).map(([key, info]) =>
 						h("button", { class: `seg-btn layout-${key}${currentLayout === key ? " active" : ""}`, onClick: () => markLayout(key) }, info.label),
@@ -1009,7 +1024,7 @@ export async function mountRecorder(root, params) {
 
 	function showCaptureProblem(err) {
 		const needsPermission = !!err.data?.permission;
-		problem.replaceChildren(
+		fill(problem, 
 			h("strong", {}, needsPermission ? "macOS needs your OK to record the screen" : "Whole-screen recording could not start"),
 			h(
 				"p",

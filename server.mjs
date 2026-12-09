@@ -761,15 +761,15 @@ function startShare(project) {
 const shareLabel = (height) => (height >= 1900 ? "4K" : height >= 1400 ? "1440p" : height >= 1000 ? "1080p" : `${height}p`);
 
 // Re-encodes the export into something that streams smoothly over the internet.
-async function makeStreamCopy(source, out, { maxWidth, maxHeight, fps, megabits }) {
+// x264 with a quality target and a firm ceiling: screen content comes out very small,
+// and busy camera shots can never exceed what a normal connection carries.
+async function makeStreamCopy(source, out, { maxWidth, maxHeight, fps, crf, maxKbps }) {
 	const scale = `scale=w='min(iw,${maxWidth})':h='min(ih,${maxHeight})':force_original_aspect_ratio=decrease:force_divisible_by=2`;
-	const codec =
-		videoEncoder === "h264_videotoolbox"
-			? ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", `${megabits}M`, "-maxrate", `${Math.round(megabits * 1.5)}M`, "-bufsize", `${megabits * 2}M`, "-allow_sw", "1"]
-			: ["-c:v", "libx264", "-preset", "veryfast", "-b:v", `${megabits}M`, "-maxrate", `${Math.round(megabits * 1.5)}M`, "-bufsize", `${megabits * 2}M`];
 	const result = await runFfmpeg([
 		"-y", "-hide_banner", "-loglevel", "error", "-i", source,
-		"-vf", `${scale},fps=${fps}`, ...codec, "-pix_fmt", "yuv420p",
+		"-vf", `${scale},fps=${fps}`,
+		"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-crf", String(crf),
+		"-maxrate", `${maxKbps}k`, "-bufsize", `${maxKbps * 2}k`, "-g", String(fps * 2), "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out,
 	]);
 	if (result.code !== 0) throw new Error(`Could not prepare the video for sharing.\n${result.stderr.slice(-500)}`);
@@ -787,28 +787,23 @@ async function runShare(project, job) {
 		const info = await probe(exportFile);
 		const { width, height } = info.video;
 		const fps = project.lastExport.fps === 60 ? 60 : 30;
-		const megabitsNow = ((await fsp.stat(exportFile)).size * 8) / Math.max(1, info.duration) / 1e6;
-		job.stage = "Preparing a smooth copy";
+		job.stage = "Preparing smooth versions";
 
-		// 1. The copy that plays by default: at most 1080p, 30 fps, about 5 Mbps.
+		// Lightest first. 720p is the safety net for slow connections, 1080p is what most
+		// viewers get, and the full-size one is there for anyone who picks it.
 		const versions = [];
-		const fitsLight = width <= 1920 && height <= 1080 && fps === 30 && megabitsNow <= 8;
-		if (fitsLight) {
-			versions.push({ label: shareLabel(height), file: exportFile, width, height });
-		} else {
-			const light = await makeStreamCopy(exportFile, path.join(work, "light.mp4"), { maxWidth: 1920, maxHeight: 1080, fps: 30, megabits: 5 });
-			versions.push({ label: shareLabel(light.height), ...light });
-			job.progress = 0.08;
-			// 2. The sharp one, for viewers who pick it: full size, with the bitrate kept streamable.
-			if (width > 1920 || height > 1080) {
-				const target = Math.max(8, Math.round(((width * height) / (3840 * 2160)) * 16 * (fps === 60 ? 1.3 : 1)));
-				const sharp =
-					megabitsNow <= target * 1.15
-						? { file: exportFile, width, height }
-						: await makeStreamCopy(exportFile, path.join(work, "sharp.mp4"), { maxWidth: width, maxHeight: height, fps, megabits: target });
-				const label = shareLabel(sharp.height);
-				if (label !== versions[0].label) versions.push({ label, ...sharp });
-			}
+		const add = (version) => {
+			if (!versions.some((x) => x.label === shareLabel(version.height))) versions.push({ label: shareLabel(version.height), ...version });
+		};
+		add(await makeStreamCopy(exportFile, path.join(work, "720.mp4"), { maxWidth: 1280, maxHeight: 720, fps: 30, crf: 25, maxKbps: 1500 }));
+		job.progress = 0.05;
+		if (height > 720 || width > 1280) {
+			add(await makeStreamCopy(exportFile, path.join(work, "1080.mp4"), { maxWidth: 1920, maxHeight: 1080, fps: 30, crf: 23, maxKbps: 3500 }));
+			job.progress = 0.1;
+		}
+		if (width > 1920 || height > 1080) {
+			const ceiling = Math.max(6000, Math.round(((width * height) / (3840 * 2160)) * 14000 * (fps === 60 ? 1.25 : 1)));
+			add(await makeStreamCopy(exportFile, path.join(work, "sharp.mp4"), { maxWidth: width, maxHeight: height, fps, crf: 21, maxKbps: ceiling }));
 		}
 		job.progress = 0.15;
 		job.stage = "Uploading";

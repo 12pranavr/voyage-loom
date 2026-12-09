@@ -5,6 +5,10 @@
 
 const BASE = (process.env.BLOB_BASE || "").replace(/\/+$/, "");
 
+// Files are played through this site's own address (/media/...), which reaches viewers far
+// faster than the storage address does. vercel.json maps /media/<slug>/<file> onto the store.
+const viaSite = (url) => (typeof url === "string" && BASE && url.startsWith(`${BASE}/v/`) ? `/media/${url.slice(BASE.length + 3)}` : url);
+
 const esc = (value) =>
 	String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -143,7 +147,7 @@ function rawPage(meta, slug, ours) {
 			<h1>${esc(title)}</h1>
 			<p class="meta">${esc([length(meta.duration), megabytes(meta.bytes), meta.sharedAt ? `Shared ${new Date(meta.sharedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}` : ""].filter(Boolean).join(" · "))}</p>
 		</div>
-		<a class="btn primary" href="${esc(meta.zip)}?download=1">Download raw package</a>
+		<a class="btn primary" href="${esc(viaSite(meta.zip))}" download>Download raw package</a>
 	</div>
 	${meta.note ? `<p class="desc">${richText(meta.note)}</p>` : ""}
 	<div class="section">
@@ -165,19 +169,22 @@ function rawPage(meta, slug, ours) {
 function clientPage(meta, slug, ours, request) {
 	const sources = (Array.isArray(meta.sources) ? meta.sources : [])
 		.filter((s) => s && ours(s.url))
-		.map((s) => ({ label: String(s.label || "").slice(0, 10), url: s.url }));
-	if (!sources.length && ours(meta.video)) sources.push({ label: "", url: meta.video });
+		.map((s) => ({ label: String(s.label || "").slice(0, 10), url: viaSite(s.url), height: Number(s.height) || 0 }));
+	if (!sources.length && ours(meta.video)) sources.push({ label: "", url: viaSite(meta.video), height: 0 });
 	if (!sources.length) return notFound();
-	const first = sources[0];
+	const origin = new URL(request.url).origin;
 	const best = sources[sources.length - 1];
-	const poster = ours(meta.poster) ? meta.poster : "";
+	// Start on 1080p when there is one; the page steps down by itself if the connection struggles.
+	const startIndex = Math.max(0, sources.findIndex((s) => s.label === "1080p"));
+	const first = sources[startIndex];
+	const poster = ours(meta.poster) ? viaSite(meta.poster) : "";
 	const title = String(meta.title || "Shared video").slice(0, 200);
 	const shared = meta.sharedAt ? new Date(meta.sharedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
-	const pageUrl = `${new URL(request.url).origin}/v/${slug}`;
+	const pageUrl = `${origin}/v/${slug}`;
 	const w = Number(meta.width) || 1920;
 	const h = Number(meta.height) || 1080;
 	const pageSet = meta.page && typeof meta.page === "object" ? meta.page : {};
-	const image = pageSet.background === "image" && ours(pageSet.image) ? pageSet.image : "";
+	const image = pageSet.background === "image" && ours(pageSet.image) ? viaSite(pageSet.image) : "";
 	const theme = image ? THEMES.dark : THEMES[pageSet.background] || THEMES.light;
 	const notes = (Array.isArray(pageSet.notes) ? pageSet.notes : [])
 		.filter((n) => n && typeof n.text === "string" && n.text.trim())
@@ -192,20 +199,20 @@ function clientPage(meta, slug, ours, request) {
 <meta property="og:title" content="${esc(title)}" />
 ${description ? `<meta property="og:description" content="${esc(description.slice(0, 200))}" />` : ""}
 <meta property="og:url" content="${esc(pageUrl)}" />
-<meta property="og:video" content="${esc(first.url)}" />
+<meta property="og:video" content="${esc(origin + sources[0].url)}" />
 <meta property="og:video:type" content="video/mp4" />
 <meta property="og:video:width" content="${w}" />
 <meta property="og:video:height" content="${h}" />
-${poster ? `<meta property="og:image" content="${esc(poster)}" />\n<meta name="twitter:card" content="summary_large_image" />\n<meta name="twitter:image" content="${esc(poster)}" />` : ""}
+${poster ? `<meta property="og:image" content="${esc(origin + poster)}" />\n<meta name="twitter:card" content="summary_large_image" />\n<meta name="twitter:image" content="${esc(origin + poster)}" />` : ""}
 <meta name="twitter:title" content="${esc(title)}" />`;
 
 	const switcher =
 		sources.length > 1
 			? `<div class="quality" title="The lighter version plays smoothly on any connection">${sources
-					.map((s, n) => `<button type="button" data-src="${esc(s.url)}" class="${n === 0 ? "on" : ""}">${esc(s.label)}</button>`)
+					.map((s, n) => `<button type="button" data-src="${esc(s.url)}" class="${n === startIndex ? "on" : ""}">${esc(s.label)}</button>`)
 					.join("")}</div>`
 			: "";
-	const download = pageSet.allowDownload ? `<a class="btn" href="${esc(best.url)}?download=1">Download</a>` : "";
+	const download = pageSet.allowDownload ? `<a class="btn" href="${esc(best.url)}" download>Download</a>` : "";
 	const ctaButton = cta ? `<a class="btn primary" href="${esc(cta.url)}" target="_blank" rel="noopener noreferrer">${esc(String(cta.label).slice(0, 40))}</a>` : "";
 
 	const notesBlock = notes.length
@@ -237,7 +244,7 @@ ${poster ? `<meta property="og:image" content="${esc(poster)}" />\n<meta name="t
 		: "";
 
 	const body = `
-<video controls playsinline preload="metadata" ${pageSet.allowDownload ? "" : 'controlslist="nodownload" oncontextmenu="return false"'} ${poster ? `poster="${esc(poster)}"` : ""} src="${esc(first.url)}" style="aspect-ratio:${w} / ${h};width:min(100%, calc(74vh * ${w} / ${h}))"></video>
+<video controls playsinline preload="auto" ${pageSet.allowDownload ? "" : 'controlslist="nodownload" oncontextmenu="return false"'} ${poster ? `poster="${esc(poster)}"` : ""} src="${esc(first.url)}" style="aspect-ratio:${w} / ${h};width:min(100%, calc(74vh * ${w} / ${h}))"></video>
 <div class="card">
 	<div class="row">
 		<div style="flex:1;min-width:220px">
@@ -247,6 +254,7 @@ ${poster ? `<meta property="og:image" content="${esc(poster)}" />\n<meta name="t
 		</div>
 		<div class="side">${switcher}${download}${ctaButton}</div>
 	</div>
+	<p class="meta" id="quality-note" hidden></p>
 	${description ? `<p class="desc">${richText(description)}</p>` : ""}
 	${notesBlock}
 	${commentsBlock}
@@ -260,14 +268,37 @@ ${poster ? `<meta property="og:image" content="${esc(poster)}" />\n<meta name="t
 
 	// Switch between versions without losing your place.
 	var buttons = Array.prototype.slice.call(document.querySelectorAll(".quality button"));
+	var qualityNote = document.getElementById("quality-note");
+	var pickedByViewer = false;
+	function use(button) {
+		if (!button || button.classList.contains("on")) return;
+		var at = video.currentTime, playing = !video.paused;
+		video.src = button.getAttribute("data-src");
+		video.addEventListener("loadedmetadata", function () { video.currentTime = at; if (playing) video.play(); }, { once: true });
+		buttons.forEach(function (other) { other.classList.toggle("on", other === button); });
+	}
 	buttons.forEach(function (button) {
-		button.addEventListener("click", function () {
-			if (button.classList.contains("on")) return;
-			var at = video.currentTime, playing = !video.paused;
-			video.src = button.getAttribute("data-src");
-			video.addEventListener("loadedmetadata", function () { video.currentTime = at; if (playing) video.play(); }, { once: true });
-			buttons.forEach(function (other) { other.classList.toggle("on", other === button); });
-		});
+		button.addEventListener("click", function () { pickedByViewer = true; qualityNote.hidden = true; use(button); });
+	});
+	// A slow connection: start lighter, and step down if playback keeps stopping to load.
+	function stepDown(reason) {
+		var current = buttons.findIndex(function (b) { return b.classList.contains("on"); });
+		if (current <= 0) return false;
+		use(buttons[current - 1]);
+		qualityNote.textContent = "Playing " + buttons[current - 1].textContent + " " + reason + ". You can switch back with the buttons.";
+		qualityNote.hidden = false;
+		return true;
+	}
+	var link = navigator.connection;
+	if (buttons.length > 1 && link && (link.saveData || (link.downlink && link.downlink < 5))) stepDown("because this connection is slow");
+	var stalls = [], seekedAt = 0;
+	video.addEventListener("seeking", function () { seekedAt = Date.now(); });
+	video.addEventListener("waiting", function () {
+		var now = Date.now();
+		if (pickedByViewer || video.currentTime < 1 || now - seekedAt < 3000) return;
+		stalls = stalls.filter(function (t) { return now - t < 20000; });
+		stalls.push(now);
+		if (stalls.length >= 2 && stepDown("for smoother playback")) stalls = [];
 	});
 	Array.prototype.forEach.call(document.querySelectorAll(".stamp[data-t]"), function (b) {
 		b.addEventListener("click", function () { jump(Number(b.getAttribute("data-t"))); });

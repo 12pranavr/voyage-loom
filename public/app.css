@@ -694,3 +694,30 @@ html { background: #f5f5f2; }
 .owner-comment { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 9px; background: var(--panel); }
 .owner-comment p { margin: 2px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+
+/* ================= no wrapping or overlapping labels ================= */
+.choice { min-width: 0; }
+.choice button { flex: 1 1 auto; min-width: 0; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab, .layout-btn, .seg-btn, .skip-btn, .nav-item, .action-card strong, .form-label, .check-optional, .side-card-foot, .scope { white-space: nowrap; }
+.tab { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.layout-btn > span:not(.picto) { overflow: hidden; text-overflow: ellipsis; }
+.row .label, .opt-card .row .label, .export-options .row .label { width: auto; min-width: 92px; flex: none; white-space: nowrap; }
+.row > .choice, .row > select, .row > input[type="text"], .row > input[type="range"], .row > .stack { flex: 1 1 0; min-width: 0; }
+.row { min-width: 0; }
+.action-text, .action-text span, .card-title, .check-text, .check-text span, .side-card p, .tl-hint, .pv-note, .muted.small { overflow-wrap: anywhere; }
+.action-text strong { overflow: hidden; text-overflow: ellipsis; }
+.main-head h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ed-top { min-width: 0; }
+.ed-top .name-input { flex: 0 1 320px; min-width: 120px; }
+.save-label, .length-label { white-space: nowrap; }
+.ed-transport .clock { min-width: 0; }
+.transport-end { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.modal-card { overflow-wrap: anywhere; }
+.modal-card .btn-row { row-gap: 8px; }
+.link-row { flex-wrap: wrap; }
+.link-row .link-field { flex: 1 1 260px; }
+.card-foot { flex-wrap: wrap; row-gap: 8px; }
+.check-row { flex-wrap: wrap; row-gap: 8px; }
+.check-row .check-text { flex: 1 1 240px; }
+.group .row > p { flex: 1 1 0; min-width: 0; }
+.swatches, .bg-row { flex-wrap: wrap; }

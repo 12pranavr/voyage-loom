@@ -49,14 +49,17 @@ Sharing is optional and nothing is uploaded until you press **Share**. There are
   the zip and uses the files in any editor.
 
 Videos go to a Vercel Blob store and play from a small site (the `share/` folder) at links that are
-not listed anywhere. Client videos stream a light 1080p copy by default; if the export is larger,
-viewers can switch to the sharp version. **Stop sharing** deletes what was uploaded, and deleting a
+not listed anywhere. Each client video is uploaded as 720p, 1080p and (when the export is larger) a
+full-size version. Viewers start on 1080p, the page steps down by itself on a slow connection, and
+anyone can switch by hand. Playback goes through the site's own address (`/media/...`), which reaches
+viewers much faster than the storage address. **Stop sharing** deletes what was uploaded, and deleting a
 shared recording takes its links down first.
 
 To connect a fresh copy of this app to your own Vercel account:
 
 1. `cd share && vercel link` and create a project, then `vercel blob create-store <name> --access public --yes`.
-2. Add `BLOB_BASE` (the store's public address) to the project's environment variables and run `vercel deploy --prod`.
+2. Add `BLOB_BASE` (the store's public address) to the project's environment variables, put the same
+   address in the `/media` line of `share/vercel.json`, and run `vercel deploy --prod`.
 3. In the app folder, create a file named `.env` with `SHARE_URL=https://<your-project>.vercel.app` and
    `BLOB_READ_WRITE_TOKEN=<the store's token>`. This file is never committed.
 

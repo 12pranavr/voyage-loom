@@ -42,6 +42,13 @@ export function h(tag, attrs = {}, ...children) {
 	return el;
 }
 
+// Replaces an element's children, skipping anything empty (null, undefined, false).
+// Always use this instead of replaceChildren, which would print the word "null".
+export function fill(el, ...children) {
+	el.replaceChildren(...children.flat(Infinity).filter((child) => child != null && child !== false));
+	return el;
+}
+
 export function toast(message, kind = "info") {
 	const el = h("div", { class: `toast ${kind}` }, message);
 	document.getElementById("toasts").append(el);
@@ -160,7 +167,7 @@ export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) 
 		folders = data.folders;
 		badge.hidden = !data.total;
 		badge.textContent = String(data.total);
-		folderList.replaceChildren(
+		fill(folderList, 
 			...folders.map((f) =>
 				dropTarget(
 					h(
@@ -218,7 +225,7 @@ export function shell(root, active, { onDropRecording, onFoldersChanged } = {}) 
 		refreshFolders,
 		getFolders: () => folders,
 		setFooter(...content) {
-			footer.replaceChildren(...content);
+			fill(footer, ...content);
 		},
 	};
 }
@@ -256,7 +263,7 @@ async function render() {
 		else unmount = await mountLibrary(app, parts[0] === "folder" ? parts[1] : null);
 	} catch (err) {
 		console.error(err);
-		app.replaceChildren(
+		fill(app, 
 			h(
 				"div",
 				{ class: "empty" },

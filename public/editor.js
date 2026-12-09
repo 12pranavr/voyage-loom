@@ -1,4 +1,4 @@
-import { api, go, h, toast } from "/app.js";
+import { api, fill, go, h, toast } from "/app.js";
 import {
 	BACKGROUNDS,
 	FPS,
@@ -601,8 +601,8 @@ export async function mountEditor(root, id) {
 				}),
 			);
 		});
-		filmCuts.replaceChildren(...cuts);
-		waveCuts.replaceChildren(...cuts.map((c) => c.cloneNode(true)));
+		fill(filmCuts, ...cuts);
+		fill(waveCuts, ...cuts.map((c) => c.cloneNode(true)));
 		renderRanges();
 	}
 
@@ -800,7 +800,7 @@ export async function mountEditor(root, id) {
 				? h("button", { class: "btn small ghost", title: "Clear the selection (Esc)", onClick: clearSelection }, "Clear")
 				: null,
 		];
-		actions.replaceChildren(...items.filter(Boolean));
+		fill(actions, ...items.filter(Boolean));
 		inner.dataset.tool = tool;
 	}
 
@@ -1045,7 +1045,7 @@ export async function mountEditor(root, id) {
 
 	function renderSidebar() {
 		const panels = { camera: panelCamera, style: panelStyle, sound: panelSound, help: panelHelp };
-		sidebar.replaceChildren(
+		fill(sidebar, 
 			h(
 				"div",
 				{ class: "tabs" },
@@ -1072,7 +1072,7 @@ export async function mountEditor(root, id) {
 	const modal = h("div", { class: "modal", hidden: true });
 
 	function showModal(...content) {
-		modal.replaceChildren(h("div", { class: "modal-card" }, ...content));
+		fill(modal, h("div", { class: "modal-card" }, ...content));
 		modal.hidden = false;
 	}
 	const closeModal = () => {
@@ -1177,7 +1177,7 @@ export async function mountEditor(root, id) {
 						),
 					),
 				);
-			body.replaceChildren(
+			fill(body, 
 				pick.shape === "vertical" || pick.shape === "square"
 					? null
 					: row("Resolution", [["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"]], "tier"),
@@ -1324,7 +1324,7 @@ export async function mountEditor(root, id) {
 		const file = h("input", { type: "file", accept: "image/jpeg,image/png", hidden: true });
 		const renderBackgrounds = () => {
 			const options = [["light", "Light", "#f5f5f2"], ["warm", "Warm", "#f3e9dc"], ["dark", "Dark", "#0e0f12"], ["navy", "Navy", "#0d1530"]];
-			backgrounds.replaceChildren(
+			fill(backgrounds, 
 				...options.map(([key, label, colour]) =>
 					h("button", { class: `bg-swatch${page.background === key ? " active" : ""}`, title: label, style: `background:${colour}`, onClick: () => { page.background = key; renderBackgrounds(); } }),
 				),
@@ -1365,7 +1365,7 @@ export async function mountEditor(root, id) {
 		const loadComments = async () => {
 			if (!share) return;
 			const { comments } = await api(`/api/recordings/${id}/share/comments`).catch(() => ({ comments: [] }));
-			commentsBox.replaceChildren(
+			fill(commentsBox, 
 				h("span", { class: "form-label" }, comments.length ? `Comments from viewers (${comments.length})` : "No comments from viewers yet"),
 				...comments.map((c) =>
 					h(

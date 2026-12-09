@@ -1,4 +1,4 @@
-import { api, askText, go, h, icon, newFolder, shell, toast } from "/app.js";
+import { api, askText, fill, go, h, icon, newFolder, shell, toast } from "/app.js";
 
 function ago(iso) {
 	const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);

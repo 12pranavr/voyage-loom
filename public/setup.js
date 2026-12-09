@@ -1,4 +1,4 @@
-import { api, go, h, shell, toast } from "/app.js";
+import { api, fill, go, h, shell, toast } from "/app.js";
 
 async function browserPermission(name) {
 	try {
@@ -127,7 +127,7 @@ export function checklist({ compact = false, onChange } = {}) {
 		if (compact) {
 			const todo = rows.filter((r) => r.classList.contains("todo"));
 			el.hidden = !todo.length;
-			el.replaceChildren(
+			fill(el, 
 				h("div", { class: "check-head" }, h("strong", {}, "Before you record"), h("span", { class: "muted small" }, `${missing} thing${missing === 1 ? "" : "s"} to allow`)),
 				...todo,
 			);
@@ -150,7 +150,7 @@ export function checklist({ compact = false, onChange } = {}) {
 			}),
 		);
 		el.hidden = false;
-		el.replaceChildren(
+		fill(el, 
 			h(
 				"div",
 				{ class: "check-head" },
