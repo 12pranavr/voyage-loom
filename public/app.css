@@ -511,3 +511,23 @@ body.theme-light {
 }
 
 .theme-light .corner.active::after { background: var(--accent); }
+
+/* ---------- editor tools: Arrow, layouts, Cut ---------- */
+.editor .tool-arrow { --ink: #17181b; --tint: #eceae5; }
+.editor .tool-cut { --ink: #d42b40; --tint: #fde7ea; }
+.editor .actions .divider { height: 24px; margin: 0 2px; }
+.editor .scope.tool-on { background: var(--tint); color: var(--ink); }
+.tl-inner[data-tool="arrow"] { cursor: default; }
+.tl-inner:not([data-tool="arrow"]) { cursor: crosshair; }
+.editor .range.paint { background: color-mix(in srgb, var(--ink) 22%, transparent); border-color: var(--ink); }
+.editor .range.paint .range-label { background: var(--ink); }
+.tl-tools { flex-wrap: nowrap; }
+.editor .actions { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.editor .actions .scope { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor .layout-btn, .editor .tl-tools .btn { flex: none; }
+.editor .zoom { width: 130px; flex: none; }
+@media (max-width: 1380px) {
+	.layout-btn span:not(.picto) { display: none; }
+}
+.tl-hint.on { color: var(--accent); font-weight: 600; }
+.tl-hint.tool-on { color: var(--ink); font-weight: 600; }

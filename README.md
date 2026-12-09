@@ -11,10 +11,10 @@ Your own screen recorder and editor. No time limit, and every recording stays on
    If you share your whole screen, park the bubble where you want your face: the final video
    puts a clean bubble on that spot.
 4. To finish, come back to the Voyage Loom tab and press **Stop and edit** (or use Chrome's "Stop sharing" button).
-5. In the editor, drag across the timeline to select a range (hold Shift to add more ranges, or press
-   **I** and **O** to mark a start and an end). Then press **1**, **2** or **3** to show
-   "Screen + me", "Me full screen" or "Screen only" there, or **Delete** to cut it.
-   With nothing selected, 1 / 2 / 3 switch the layout from the playhead onwards.
+5. In the editor the **Arrow** tool is on by default: click and drag freely and nothing changes.
+   Drag across the timeline to select a range (hold Shift to add more ranges, or press **I** and **O**
+   to mark a start and an end), then press **1**, **2** or **3** for "Screen + me", "Me full screen"
+   or "Screen only", or **X** to cut it. You can also pick a tool first and drag where you want it.
 6. Press **Export video** to get an MP4.
 
 To shut it down, double-click **Stop Voyage Loom.command**.
@@ -36,8 +36,10 @@ Deleting a recording in the app moves its folder to the Trash, so it can be put 
 | Space | Play or pause |
 | Drag on the timeline | Select a range (Shift adds another) |
 | I / O | Mark the start / end of a range at the playhead |
-| 1 / 2 / 3 | Screen + me / Me full screen / Screen only, for the selection or from the playhead |
-| Delete | Cut the selection (or the part under the playhead), or bring it back |
-| Esc | Clear the selection |
+| V | Arrow tool: nothing changes |
+| 1 / 2 / 3 | Screen + me / Me full screen / Screen only: applies to the selection, or becomes the tool you drag with |
+| X | Cut: applies to the selection, or becomes the tool you drag with |
+| Delete | Cut the selection, or bring it back |
+| Esc | Back to the Arrow and clear the selection |
 | Left / Right | Move 1 second (Shift: 5 seconds, Option: 1 frame) |
 | Cmd+Z / Shift+Cmd+Z | Undo / redo |

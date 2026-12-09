@@ -24,6 +24,8 @@ import {
 
 const LAYOUT_KEYS = { 1: "bubble", 2: "camera", 3: "screen" };
 const SHORT = { bubble: "Both", camera: "Me", screen: "Screen" };
+const ARROW = '<svg viewBox="0 0 28 20"><path d="M9 2.500l10.500 8.200-4.700.6 2.600 5.300-2.200 1-2.600-5.300-3.600 3z" fill="currentColor"/></svg>';
+const SCISSORS = '<svg viewBox="0 0 28 20" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"><circle cx="8" cy="5.500" r="2.600"/><circle cx="8" cy="14.500" r="2.600"/><path d="M10.200 7l12 8M10.200 13l12-8"/></svg>';
 const PICTO = {
 	bubble: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="20" cy="13" r="3.6" fill="currentColor"/></svg>',
 	camera: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="14" cy="8" r="3.1" fill="currentColor"/><path d="M7.6 17.6c.8-3.4 3.300-5 6.400-5s5.600 1.600 6.400 5z" fill="currentColor"/></svg>',
@@ -45,6 +47,8 @@ export async function mountEditor(root, id) {
 	let playing = false;
 	let sel = []; // selected time ranges: [{ a, b }]
 	let inPoint = null; // start mark waiting for its end mark
+	let tool = "arrow"; // arrow | bubble | camera | screen | cut
+	let paint = null; // range being dragged out with a layout or Cut tool
 	let zoom = 1;
 	let undoStack = [];
 	let redoStack = [];
@@ -392,16 +396,16 @@ export async function mountEditor(root, id) {
 		afterEdit();
 	}
 
-	// Applies a change to every selected range, splitting parts at the range edges.
-	function applyToSelection(mutate) {
+	// Applies a change to the given time ranges, splitting parts at the range edges.
+	function applyToRanges(ranges, mutate) {
 		commit(() => {
 			let segs = edit.segments;
-			for (const r of sel) {
+			for (const r of ranges) {
 				segs = splitAt(segs, r.a);
 				segs = splitAt(segs, r.b);
 			}
 			for (const s of segs) {
-				if (sel.some((r) => s.start >= r.a - 1e-4 && s.end <= r.b + 1e-4)) mutate(s);
+				if (ranges.some((r) => s.start >= r.a - 1e-4 && s.end <= r.b + 1e-4)) mutate(s);
 			}
 			edit.segments = segs;
 		});
@@ -410,41 +414,38 @@ export async function mountEditor(root, id) {
 	const selectedSegments = () =>
 		edit.segments.filter((s) => sel.some((r) => s.end > r.a + 1e-4 && s.start < r.b - 1e-4));
 
-	function setLayout(layout) {
-		if (!layouts.includes(layout)) return;
-		if (sel.length) {
-			applyToSelection((s) => {
-				s.layout = layout;
-			});
-			return;
-		}
-		// Nothing selected: switch from the playhead until the next change.
-		const i = segIndexAt(t);
-		const s = edit.segments[i];
-		if (s.layout === layout) return;
-		commit(() => {
-			if (t - s.start < MIN_SEGMENT) s.layout = layout;
-			else if (s.end - t < MIN_SEGMENT) (edit.segments[i + 1] || s).layout = layout;
-			else {
-				const at = snap(t);
-				edit.segments.splice(i + 1, 0, { ...s, start: at, layout });
-				s.end = at;
-			}
-		});
-	}
+	const toolAction = (name) =>
+		name === "cut"
+			? (s) => {
+					s.deleted = true;
+				}
+			: (s) => {
+					s.layout = name;
+					s.deleted = false;
+				};
 
-	function toggleCut() {
-		if (sel.length) {
-			const allCut = selectedSegments().every((s) => s.deleted);
-			applyToSelection((s) => {
-				s.deleted = !allCut;
-			});
-			return;
+	// The Arrow never changes anything. A layout or Cut is applied to the selection
+	// if there is one; otherwise it becomes the active tool and you drag to apply it.
+	function pickTool(name) {
+		if (name !== "arrow" && name !== "cut" && !(hasBoth && layouts.includes(name))) return;
+		if (name === "arrow") {
+			tool = "arrow";
+		} else if (sel.length) {
+			if (name === "cut") {
+				const allCut = selectedSegments().every((s) => s.deleted);
+				applyToRanges(sel, (s) => {
+					s.deleted = !allCut;
+				});
+			} else {
+				applyToRanges(sel, toolAction(name));
+			}
+			tool = "arrow";
+		} else {
+			tool = tool === name ? "arrow" : name;
 		}
-		commit(() => {
-			const s = edit.segments[segIndexAt(t)];
-			s.deleted = !s.deleted;
-		});
+		paint = null;
+		renderRanges();
+		renderActions();
 	}
 
 	function setSelection(ranges) {
@@ -490,7 +491,12 @@ export async function mountEditor(root, id) {
 		}
 		const range = { a: inPoint, b: end };
 		inPoint = null;
-		setSelection([...sel, range]);
+		if (tool === "arrow") {
+			setSelection([...sel, range]);
+		} else {
+			applyToRanges(normalizeRanges([range], duration), toolAction(tool));
+			renderRanges();
+		}
 	}
 
 	// ---------- saving ----------
@@ -607,6 +613,15 @@ export async function mountEditor(root, id) {
 				),
 			);
 		}
+		if (paint) {
+			rangesEl.append(
+				h(
+					"div",
+					{ class: `range paint ${tool === "cut" ? "tool-cut" : `layout-${tool}`}`, style: `left:${pct(paint.a)};width:${pct(paint.b - paint.a)}` },
+					h("span", { class: "range-label" }, formatTime(paint.b - paint.a, true)),
+				),
+			);
+		}
 		if (inPoint != null) {
 			rangesEl.append(h("div", { class: "in-mark", style: `left:${pct(inPoint)}` }, h("span", {}, "Start")));
 		}
@@ -648,7 +663,8 @@ export async function mountEditor(root, id) {
 		window.addEventListener("pointerup", up);
 	}
 
-	// Click = move the playhead. Drag = select a range. Shift or Cmd adds to the selection.
+	// Click = move the playhead. Drag = select a range with the Arrow, or apply the
+	// active layout / Cut tool to the dragged range. Shift or Cmd adds to a selection.
 	inner.addEventListener("pointerdown", (event) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
@@ -657,26 +673,38 @@ export async function mountEditor(root, id) {
 		const additive = event.shiftKey || event.metaKey;
 		const before = t;
 		const base = additive ? sel.slice() : [];
+		const painting = tool !== "arrow";
 		let dragging = false;
 		const move = (e) => {
 			if (!dragging && Math.abs(e.clientX - startX) < 4) return;
 			dragging = true;
 			const now = magnet(timeAt(e.clientX));
-			sel = normalizeRanges([...base, { a: startTime, b: now }], duration);
+			if (painting) paint = normalizeRanges([{ a: startTime, b: now }], duration)[0] || null;
+			else sel = normalizeRanges([...base, { a: startTime, b: now }], duration);
 			seek(now, { keepPlaying: false });
 			renderRanges();
-			renderActions();
+			if (!painting) renderActions();
 		};
 		const up = (e) => {
 			window.removeEventListener("pointermove", move);
 			window.removeEventListener("pointerup", up);
-			if (dragging) return;
+			if (dragging) {
+				if (painting) {
+					const range = paint;
+					paint = null;
+					if (range) applyToRanges([range], toolAction(tool));
+					else renderRanges();
+				}
+				return;
+			}
 			const time = timeAt(e.clientX);
-			if (event.shiftKey && Math.abs(time - before) > 0.1) {
-				// Shift-click: select from the playhead to here.
-				setSelection([...sel, { a: before, b: magnet(time) }]);
-			} else if (!additive && sel.length && !sel.some((r) => time >= r.a && time <= r.b)) {
-				setSelection([]);
+			if (!painting) {
+				if (event.shiftKey && Math.abs(time - before) > 0.1) {
+					// Shift-click: select from the playhead to here.
+					setSelection([...sel, { a: before, b: magnet(time) }]);
+				} else if (!additive && sel.length && !sel.some((r) => time >= r.a && time <= r.b)) {
+					setSelection([]);
+				}
 			}
 			seek(time, { keepPlaying: false });
 		};
@@ -685,6 +713,7 @@ export async function mountEditor(root, id) {
 	});
 
 	tracksEl.addEventListener("dblclick", (event) => {
+		if (tool !== "arrow") return;
 		const s = edit.segments[segIndexAt(timeAt(event.clientX))];
 		const range = { a: s.start, b: s.end };
 		setSelection(event.shiftKey || event.metaKey ? [...sel, range] : [range]);
@@ -720,46 +749,44 @@ export async function mountEditor(root, id) {
 
 	function renderActions() {
 		const total = sel.reduce((sum, r) => sum + (r.b - r.a), 0);
-		const parts = selectedSegments();
-		const allCut = sel.length > 0 && parts.every((s) => s.deleted);
-		const here = edit.segments[segIndexAt(t)];
-		const scope = sel.length
-			? h("span", { class: "scope on" }, `${sel.length === 1 ? "1 range" : `${sel.length} ranges`} selected · ${formatTime(total, true)}`)
-			: h("span", { class: "scope", title: "Nothing is selected, so a layout applies from the playhead until the next change" }, "From the playhead");
-		const active = (layout) =>
-			sel.length ? parts.every((s) => s.layout === layout) : here.layout === layout;
-		const items = [
-			scope,
-			hasBoth
-				? h(
-						"div",
-						{ class: "layout-buttons" },
-						Object.entries(LAYOUT_KEYS).map(([key, layout]) =>
-							h(
-								"button",
-								{
-									class: `layout-btn layout-${layout}${active(layout) ? " active" : ""}`,
-									title: LAYOUTS[layout].hint,
-									onClick: () => setLayout(layout),
-								},
-								picto(layout),
-								h("span", {}, LAYOUTS[layout].label),
-								h("kbd", {}, key),
-							),
-						),
-					)
-				: null,
+		const allCut = sel.length > 0 && selectedSegments().every((s) => s.deleted);
+		const toolBtn = (name, cls, pictoEl, label, key, title) =>
 			h(
 				"button",
-				{ class: `btn small${allCut || (!sel.length && here.deleted) ? "" : " danger-ghost"}`, title: "Cut or bring back (Delete)", onClick: toggleCut },
-				sel.length ? (allCut ? "Bring back" : "Cut selection") : here.deleted ? "Bring this part back" : "Cut this part",
-			),
+				{ class: `layout-btn ${cls}${tool === name ? " active" : ""}`, title, onClick: () => pickTool(name) },
+				pictoEl,
+				h("span", {}, label),
+				h("kbd", {}, key),
+			);
+		// The line under the timeline always says what a click or drag will do.
+		if (sel.length) {
+			hint.className = "tl-hint on";
+			hint.textContent = `${sel.length === 1 ? "1 range" : `${sel.length} ranges`} selected (${formatTime(total, true)}). Pick ${hasBoth ? "1, 2, 3 or Cut" : "Cut"} to apply it, or press Esc to clear.`;
+		} else if (tool === "arrow") {
+			hint.className = "tl-hint";
+			hint.textContent = "Arrow: click and drag freely, nothing changes. Drag to select a range (Shift adds another), then pick 1, 2, 3 or Cut. Or pick a tool first and drag where you want it.";
+		} else {
+			hint.className = `tl-hint tool-on ${tool === "cut" ? "tool-cut" : `layout-${tool}`}`;
+			hint.textContent =
+				tool === "cut"
+					? "Cut tool: drag on the timeline over the part to remove. Press V or Esc to go back to the Arrow."
+					: `${LAYOUTS[tool].label}: drag on the timeline where you want it. Press V or Esc to go back to the Arrow.`;
+		}
+		const items = [
+			toolBtn("arrow", "tool-arrow", h("span", { class: "picto", html: ARROW }), "Arrow", "V", "Select and move around. Nothing changes."),
+			h("div", { class: "divider" }),
+			...(hasBoth
+				? Object.entries(LAYOUT_KEYS).map(([key, layout]) =>
+						toolBtn(layout, `layout-${layout}`, picto(layout), LAYOUTS[layout].label, key, LAYOUTS[layout].hint),
+					)
+				: []),
+			toolBtn("cut", "tool-cut", h("span", { class: "picto", html: SCISSORS }), allCut ? "Bring back" : "Cut", "X", "Remove a part from the final video"),
 			sel.length || inPoint != null
 				? h("button", { class: "btn small ghost", title: "Clear the selection (Esc)", onClick: clearSelection }, "Clear")
 				: null,
 		];
 		actions.replaceChildren(...items.filter(Boolean));
-		hint.hidden = sel.length > 0;
+		inner.dataset.tool = tool;
 	}
 
 	function clearSelection() {
@@ -800,7 +827,7 @@ export async function mountEditor(root, id) {
 	const hint = h(
 		"p",
 		{ class: "tl-hint" },
-		"Drag across the timeline to select a range. Hold Shift and drag to add another. Double-click a part to select all of it.",
+		"With the Arrow, drag across the timeline to select a range (hold Shift to add another), then pick 1, 2, 3 or Cut. Or pick a tool first and drag where you want it.",
 	);
 
 	// ---------- side panel ----------
@@ -961,8 +988,10 @@ export async function mountEditor(root, id) {
 			),
 			group(
 				"Editing",
+				row(["V"], "Arrow: nothing changes"),
 				hasBoth ? row(["1", "2", "3"], "Screen + me, Me full screen, Screen only") : null,
-				row(["⌫"], "Cut or bring back"),
+				row(["X"], "Cut tool"),
+				row(["⌫"], "Cut or bring back the selection"),
 				row(["Cmd", "Z"], "Undo"),
 			),
 		];
@@ -1123,16 +1152,23 @@ export async function mountEditor(root, id) {
 			event.preventDefault();
 			togglePlay();
 		} else if (LAYOUT_KEYS[event.key] && hasBoth) {
-			setLayout(LAYOUT_KEYS[event.key]);
+			pickTool(LAYOUT_KEYS[event.key]);
+		} else if (key === "v") {
+			pickTool("arrow");
+		} else if (key === "x") {
+			pickTool("cut");
 		} else if (key === "i") {
 			markIn();
 		} else if (key === "o") {
 			markOut();
 		} else if (event.key === "Escape") {
+			tool = "arrow";
+			paint = null;
 			clearSelection();
 		} else if (event.key === "Backspace" || event.key === "Delete") {
 			event.preventDefault();
-			toggleCut();
+			if (sel.length) pickTool("cut");
+			else toast("Select a range first, or pick the Cut tool and drag over the part to remove.");
 		} else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
 			event.preventDefault();
 			const step = event.altKey ? 1 / FPS : event.shiftKey ? 5 : 1;
