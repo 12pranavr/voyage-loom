@@ -19,23 +19,37 @@ const prefs = {
 
 const FLOAT_CSS = `
 	* { box-sizing: border-box; }
-	body { margin: 0; padding: 12px; background: #0c0d10; color: #ecebe6; text-align: center;
-		font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-		display: flex; flex-direction: column; align-items: center; gap: 10px; }
-	video { width: 150px; height: 150px; border-radius: 50%; object-fit: cover; transform: scaleX(-1); background: #14161b; }
-	.time { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; }
-	.status { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: #8d919c; }
-	.status.rec { color: #ff5263; }
-	.row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
-	button { height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid #272b34; background: #1b1e25;
-		color: #ecebe6; font: inherit; font-weight: 550; cursor: pointer; }
-	button:hover { background: #242832; }
-	button.stop { background: #ff5263; border-color: #ff5263; color: #1c0508; }
-	button.on { border-color: #ff6a3d; box-shadow: inset 0 0 0 1px #ff6a3d; }
+	html, body { height: 100%; }
+	body { margin: 0; background: #101114; color: #fff; overflow: hidden; position: relative;
+		font: 12px/1.3 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+	.face { position: absolute; inset: 0; }
+	.face video { width: 100%; height: 100%; object-fit: cover; display: block; }
+	.face video.flip { transform: scaleX(-1); }
+	.timer { position: absolute; top: 8px; left: 8px; display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 8px;
+		border-radius: 999px; background: rgba(12, 13, 16, 0.72); backdrop-filter: blur(8px);
+		font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+	.dot { width: 9px; height: 9px; border-radius: 50%; background: #8d919c; }
+	.dot.rec { background: #ff4a5c; animation: pulse 1.2s infinite; }
+	@keyframes pulse { 50% { opacity: 0.3; } }
+	.controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 8px 8px; display: flex; flex-direction: column; gap: 5px;
+		background: linear-gradient(transparent, rgba(8, 9, 12, 0.78)); }
+	.row { display: flex; gap: 5px; }
+	.row > button { flex: 1; }
+	.more { opacity: 0; max-height: 0; overflow: hidden; transition: opacity 0.15s, max-height 0.15s; display: flex; flex-direction: column; gap: 5px; }
+	body:hover .more { opacity: 1; max-height: 80px; }
+	button { height: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18);
+		background: rgba(24, 26, 32, 0.78); color: #fff; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+	button:hover { background: rgba(44, 48, 58, 0.9); }
+	button.stop { background: #ff4a5c; border-color: #ff4a5c; }
+	button.on { border-color: #ff7a52; box-shadow: inset 0 0 0 1px #ff7a52; }
 	button:disabled { opacity: 0.45; cursor: default; }
-	.note { font-size: 11px; color: #8d919c; max-width: 220px; }
+	body.no-face { display: flex; flex-direction: column; justify-content: center; }
+	body.no-face .timer { position: static; align-self: center; margin-bottom: 8px; background: none; font-size: 26px; }
+	body.no-face .controls { position: static; background: none; padding: 0 8px; }
+	body.no-face .more { opacity: 1; max-height: 80px; }
 	[hidden] { display: none !important; }
 `;
+const FLOAT_SIZES = { S: [210, 210], M: [270, 270], L: [350, 350] };
 
 function makeUploader(id, track) {
 	let seq = 0;
@@ -156,7 +170,8 @@ export async function mountRecorder(root, params) {
 	let runningSince = 0;
 	let ticker = null;
 	let disposed = false;
-	let float = null; // the floating camera + controls window
+	let float = null; // the floating bubble window
+	let floatRect = null;
 	let wholeScreen = false;
 	const originalTitle = document.title;
 
@@ -177,9 +192,11 @@ export async function mountRecorder(root, params) {
 	const cornerPick = h("div", { class: "corner-pick" });
 	const cornerLabel = h("span", { class: "muted small" });
 	const canFloat = "documentPictureInPicture" in window;
+	const useFloat = h("input", { type: "checkbox", checked: prefs.get("float", "1") === "1" });
+	useFloat.addEventListener("change", () => prefs.set("float", useFloat.checked ? "1" : "0"));
 	const floatBtns = [];
 	const floatButton = () => {
-		const b = h("button", { class: "btn", hidden: !canFloat, onClick: openFloat }, "Float camera and controls");
+		const b = h("button", { class: "btn", hidden: true, onClick: openFloat }, "Show floating bubble");
 		floatBtns.push(b);
 		return b;
 	};
@@ -215,7 +232,10 @@ export async function mountRecorder(root, params) {
 		),
 		h("div", { class: "row" }, h("span", { class: "label" }, "My bubble sits"), cornerPick, cornerLabel),
 		h("label", { class: "row" }, h("span", { class: "label" }, "Name"), nameInput),
-		h("div", { class: "btn-row" }, startBtn, floatButton()),
+		canFloat
+			? h("label", { class: "row check" }, useFloat, h("span", {}, "Show my floating bubble while recording (face, timer, Pause and Stop)"))
+			: null,
+		h("div", { class: "btn-row" }, startBtn),
 		note,
 		h(
 			"p",
@@ -370,20 +390,24 @@ export async function mountRecorder(root, params) {
 		if (!cameraOnly) prefs.set("screen", useScreen.checked ? "1" : "0");
 	});
 
-	// ---------- floating window (stays on top of other apps) ----------
-	async function openFloat() {
-		if (!canFloat) return;
+	// ---------- floating bubble (stays on top of every app) ----------
+	function openFloat() {
+		if (!canFloat) return Promise.resolve();
 		if (float) {
 			float.win.focus();
-			return;
+			return Promise.resolve();
 		}
-		let win;
-		try {
-			win = await window.documentPictureInPicture.requestWindow({ width: 260, height: camStream ? 360 : 190 });
-		} catch (err) {
-			toast(`Could not open the floating window: ${err.message}`, "error");
-			return;
-		}
+		const [width, height] = FLOAT_SIZES[prefs.get("floatSize", "M")] || FLOAT_SIZES.M;
+		return window.documentPictureInPicture
+			.requestWindow({ width, height: camStream ? height : 130 })
+			.then(buildFloat)
+			.catch(() => {
+				// Chrome only opens it straight after a click. The button on the page is the fallback.
+				floatBtns.forEach((b) => (b.hidden = false));
+			});
+	}
+
+	function buildFloat(win) {
 		const doc = win.document;
 		const el = (tag, props = {}, ...kids) => {
 			const node = doc.createElement(tag);
@@ -393,56 +417,84 @@ export async function mountRecorder(root, params) {
 		};
 		doc.head.append(el("style", { textContent: FLOAT_CSS }));
 		doc.title = "Voyage Loom";
-		const video = el("video", { autoplay: true, muted: true, playsInline: true });
-		const status = el("div", { className: "status" });
-		const time = el("div", { className: "time" });
+		const video = el("video", { autoplay: true, muted: true, playsInline: true, className: "flip" });
+		const face = el("div", { className: "face" }, video);
+		const dot = el("span", { className: "dot" });
+		const time = el("span", {}, "0:00");
 		const pause = el("button", { onclick: togglePause }, "Pause");
-		const stop = el("button", { className: "stop", onclick: () => stop_() }, "Stop");
+		const stopBtn2 = el("button", { className: "stop", onclick: () => stop() }, "Stop");
 		const layoutRow = el("div", { className: "row" });
-		const faceBtn = el("button", {
-			onclick: () => {
-				float.showFace = !float.showFace;
-				updateFloat();
-			},
-		});
-		const noteEl = el("div", { className: "note" });
-		doc.body.append(video, status, time, el("div", { className: "row" }, pause, stop), layoutRow, faceBtn, noteEl);
-		float = { win, video, status, time, pause, stop, layoutRow, faceBtn, noteEl, showFace: !wholeScreen, el };
+		const sizeBtn = (name) =>
+			el(
+				"button",
+				{
+					title: `Bubble size ${name}`,
+					onclick: () => {
+						prefs.set("floatSize", name);
+						try {
+							// Keep the window's title bar: change only the picture area.
+							const chrome = win.outerHeight - win.innerHeight;
+							win.resizeTo(FLOAT_SIZES[name][0], FLOAT_SIZES[name][1] + chrome);
+						} catch {
+							// Older Chrome: resize the window by dragging its edge instead.
+						}
+					},
+				},
+				name,
+			);
+		const flip = el("button", { title: "Flip the preview", onclick: () => video.classList.toggle("flip") }, "Flip");
+		const sizes = el("div", { className: "row" }, sizeBtn("S"), sizeBtn("M"), sizeBtn("L"), flip);
+		const more = el("div", { className: "more" }, layoutRow, sizes);
+		doc.body.append(
+			face,
+			el("div", { className: "timer" }, dot, time),
+			el("div", { className: "controls" }, more, el("div", { className: "row" }, pause, stopBtn2)),
+		);
+		float = { win, doc, video, face, dot, time, pause, stop: stopBtn2, layoutRow, sizes, el };
 		win.addEventListener("pagehide", () => {
 			float = null;
-			floatBtns.forEach((b) => (b.textContent = "Float camera and controls"));
+			floatBtns.forEach((b) => {
+				b.hidden = false;
+				b.textContent = "Show floating bubble";
+			});
 		});
-		floatBtns.forEach((b) => (b.textContent = "Show floating window"));
+		floatBtns.forEach((b) => (b.hidden = true));
 		updateFloat();
 	}
-	const stop_ = () => stop();
+
+	// Where the floating window sits, as a share of the screen it is on.
+	function readFloatRect() {
+		if (!float) return;
+		const { win } = float;
+		const scr = win.screen;
+		if (!scr?.width || !scr?.height) return;
+		const left = scr.isExtended ? scr.availLeft || 0 : 0;
+		const top = scr.isExtended ? scr.availTop || 0 : 0;
+		floatRect = {
+			x: (win.screenX - left) / scr.width,
+			y: (win.screenY - top) / scr.height,
+			w: win.outerWidth / scr.width,
+			h: win.outerHeight / scr.height,
+		};
+	}
 
 	function updateFloat() {
 		if (!float) return;
 		const live = state === "recording" || state === "paused";
-		const faceOn = !!camStream && float.showFace;
-		float.video.hidden = !faceOn;
-		if (faceOn && float.video.srcObject !== camStream) float.video.srcObject = camStream;
-		if (!faceOn) float.video.srcObject = null;
-		float.status.textContent = state === "recording" ? "● Recording" : state === "paused" ? "Paused" : state === "saving" ? "Saving…" : "Ready";
-		float.status.className = `status${state === "recording" ? " rec" : ""}`;
-		float.time.textContent = formatTime(elapsed());
+		float.face.hidden = !camStream;
+		float.doc.body.classList.toggle("no-face", !camStream);
+		if (camStream && float.video.srcObject !== camStream) float.video.srcObject = camStream;
+		float.dot.className = `dot${state === "recording" ? " rec" : ""}`;
+		float.time.textContent = state === "saving" ? "Saving…" : formatTime(elapsed());
 		float.pause.textContent = state === "paused" ? "Resume" : "Pause";
 		float.pause.disabled = !live;
 		float.stop.disabled = !live;
-		float.faceBtn.hidden = !camStream;
-		float.faceBtn.textContent = float.showFace ? "Hide my face here" : "Show my face here";
-		float.noteEl.textContent = !live
-			? "Press Start recording in the Voyage Loom tab."
-			: wholeScreen
-				? "You are recording the whole screen, so this window is in the video too. Drag it where the bubble will sit, or close it."
-				: "This window is not in the video.";
 		const both = uploaders.screen && uploaders.camera;
 		float.layoutRow.hidden = !live || !both;
 		float.layoutRow.replaceChildren(
 			...(both
-				? Object.entries(LAYOUTS).map(([key, info]) =>
-						float.el("button", { className: currentLayout === key ? "on" : "", onclick: () => markLayout(key) }, info.label),
+				? Object.entries({ bubble: "Both", camera: "Me", screen: "Screen" }).map(([key, label]) =>
+						float.el("button", { className: currentLayout === key ? "on" : "", title: LAYOUTS[key].label, onclick: () => markLayout(key) }, label),
 					)
 				: []),
 		);
@@ -484,25 +536,32 @@ export async function mountRecorder(root, params) {
 			return;
 		}
 		startBtn.disabled = true;
+		// Both of these must be asked for straight from the click, so no awaiting in between.
+		const screenRequest =
+			wantScreen && !demo
+				? navigator.mediaDevices.getDisplayMedia({
+						video: { frameRate: { ideal: 30, max: 30 }, width: { max: 2560 }, height: { max: 1600 } },
+						audio: true,
+						systemAudio: "include",
+						selfBrowserSurface: "exclude",
+						surfaceSwitching: "include",
+					})
+				: null;
+		const openedForThis = canFloat && useFloat.checked && !float;
+		const floatReady = openedForThis ? openFloat() : Promise.resolve();
 		try {
-			if (wantScreen) {
-				screenStream = demo
-					? demo.screen
-					: await navigator.mediaDevices.getDisplayMedia({
-							video: { frameRate: { ideal: 30, max: 30 }, width: { max: 2560 }, height: { max: 1600 } },
-							audio: true,
-							systemAudio: "include",
-							selfBrowserSurface: "exclude",
-							surfaceSwitching: "include",
-						});
-			}
+			if (wantScreen) screenStream = demo ? demo.screen : await screenRequest;
 		} catch (err) {
 			startBtn.disabled = false;
+			await floatReady;
+			if (openedForThis) float?.win.close();
 			if (err.name !== "NotAllowedError") toast(`Could not capture the screen: ${err.message}`, "error");
 			return;
 		}
-		wholeScreen = screenStream?.getVideoTracks()[0]?.getSettings?.().displaySurface === "monitor";
-		if (float && wholeScreen) float.showFace = false;
+		await floatReady;
+		wholeScreen = demo
+			? params.get("whole") === "1"
+			: screenStream?.getVideoTracks()[0]?.getSettings?.().displaySurface === "monitor";
 
 		const plan = [];
 		const videoType = pickType(VIDEO_TYPES);
@@ -585,13 +644,15 @@ export async function mountRecorder(root, params) {
 		state = "recording";
 		runningSince = performance.now();
 		liveTip.textContent = wholeScreen
-			? "You are recording your whole screen, including this page while it is in front. Switch to what you want to show. To finish, come back here and press Stop, or use Chrome's \"Stop sharing\" button."
-			: "Switch to the window you are sharing. To finish, come back here and press Stop, or use Chrome's \"Stop sharing\" button.";
+			? "You are recording your whole screen, including this page while it is in front. Switch to what you want to show, and park the floating bubble where you want your face: the final video puts a clean bubble on that spot. Stop from the bubble, from here, or with Chrome's \"Stop sharing\" button."
+			: "Switch to the window you are sharing. Stop from the floating bubble, from here, or with Chrome's \"Stop sharing\" button.";
 		renderLayoutButtons();
 		updateClock();
 		updateFloat();
+		if (canFloat && !float) floatBtns.forEach((b) => (b.hidden = false));
 		ticker = setInterval(() => {
 			updateClock();
+			readFloatRect();
 			const broken = Object.values(uploaders).find((u) => u.failed);
 			if (broken && state !== "saving") {
 				toast("Voyage Loom could not save part of the recording. Stopping to protect what is saved so far.", "error");
@@ -649,6 +710,9 @@ export async function mountRecorder(root, params) {
 			stopStream(micStream);
 		}
 		meter?.stop();
+		readFloatRect();
+		const bubble = { corner };
+		if (wholeScreen && float && floatRect) bubble.rect = floatRect;
 		float?.win.close();
 
 		try {
@@ -659,7 +723,7 @@ export async function mountRecorder(root, params) {
 			);
 			await api(`/api/recordings/${recordingId}/finalize`, {
 				method: "POST",
-				json: { duration, offsets, markers, bubble: { corner } },
+				json: { duration, offsets, markers, bubble },
 			});
 			state = "setup";
 			setLeaveGuard(null);

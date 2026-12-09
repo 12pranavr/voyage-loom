@@ -363,6 +363,31 @@ function makeFilmstrip(id) {
 	return job;
 }
 
+// A picture of the sound, shown under the timeline so speech and pauses are visible.
+const waveJobs = new Map();
+
+function makeWaveform(id) {
+	if (waveJobs.has(id)) return waveJobs.get(id);
+	const job = (async () => {
+		const dir = recDir(id);
+		const project = await loadProject(id);
+		const source = project.tracks.mic || project.tracks.system;
+		const out = path.join(dir, "wave.png");
+		if (!source || fs.existsSync(out)) return;
+		const tmp = path.join(dir, "wave.part.png");
+		const result = await runFfmpeg([
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-i", path.join(dir, source.file),
+			"-filter_complex", "aformat=channel_layouts=mono,showwavespic=s=3000x120:colors=0x4b4f5a:scale=sqrt",
+			"-frames:v", "1", "-f", "image2", "-update", "1", tmp,
+		]);
+		if (result.code === 0) await fsp.rename(tmp, out);
+		else await fsp.rm(tmp, { force: true });
+	})().finally(() => waveJobs.delete(id));
+	waveJobs.set(id, job);
+	return job;
+}
+
 async function updateProject(id, body) {
 	const project = await loadProject(id);
 	if (project.status !== "ready") throw new HttpError(409, "Recording is not ready yet");
@@ -609,6 +634,10 @@ async function route(req, res) {
 		if (parts[2] === "filmstrip.jpg" && project.status === "ready") {
 			await makeFilmstrip(parts[1]);
 			return sendFile(req, res, path.join(recDir(parts[1]), "filmstrip.jpg"));
+		}
+		if (parts[2] === "wave.png" && project.status === "ready") {
+			await makeWaveform(parts[1]);
+			return sendFile(req, res, path.join(recDir(parts[1]), "wave.png"));
 		}
 		if (!allowed.has(parts[2])) throw new HttpError(404, "File not found");
 		return sendFile(req, res, path.join(recDir(parts[1]), parts[2]));

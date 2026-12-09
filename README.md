@@ -7,6 +7,9 @@ Your own screen recorder and editor. No time limit, and every recording stays on
 1. Double-click **Start Voyage Loom.command**. It opens in Chrome at http://localhost:4747.
 2. Press **New recording**, pick your camera and microphone, and press **Start recording**.
 3. Chrome asks what to share. Pick your screen or a window.
+   A small floating bubble opens with your face, a timer, Pause and Stop. It stays on top of every app.
+   If you share your whole screen, park the bubble where you want your face: the final video
+   puts a clean bubble on that spot.
 4. To finish, come back to the Voyage Loom tab and press **Stop and edit** (or use Chrome's "Stop sharing" button).
 5. In the editor, drag across the timeline to select a range (hold Shift to add more ranges, or press
    **I** and **O** to mark a start and an end). Then press **1**, **2** or **3** to show

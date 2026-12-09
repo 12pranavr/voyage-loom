@@ -5,6 +5,7 @@ import {
 	LAYOUTS,
 	MIN_SEGMENT,
 	OUTPUTS,
+	SHAPES,
 	allowedLayouts,
 	backgroundColors,
 	clamp,
@@ -23,6 +24,11 @@ import {
 
 const LAYOUT_KEYS = { 1: "bubble", 2: "camera", 3: "screen" };
 const SHORT = { bubble: "Both", camera: "Me", screen: "Screen" };
+const PICTO = {
+	bubble: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="20" cy="13" r="3.6" fill="currentColor"/></svg>',
+	camera: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="14" cy="8" r="3.1" fill="currentColor"/><path d="M7.6 17.6c.8-3.4 3.300-5 6.400-5s5.600 1.600 6.400 5z" fill="currentColor"/></svg>',
+	screen: '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 7.500h16M6 12h10" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></svg>',
+};
 
 export async function mountEditor(root, id) {
 	const project = await api(`/api/recordings/${id}`);
@@ -518,12 +524,20 @@ export async function mountEditor(root, id) {
 	const playheadFlag = h("span", { class: "tl-flag" });
 	const playhead = h("div", { class: "tl-playhead" }, playheadFlag);
 	const ruler = h("div", { class: "tl-ruler" });
-	const segsEl = h("div", { class: "tl-segs" });
+	const layoutTrack = h("div", { class: "tk tk-layout" });
+	const filmCuts = h("div", { class: "tk-cuts" });
+	const filmTrack = h("div", { class: "tk tk-film", style: `background-image:url(/media/${id}/filmstrip.jpg)` }, filmCuts);
+	const hasSound = !!(tracks.mic || tracks.system);
+	const waveCuts = h("div", { class: "tk-cuts" });
+	const waveTrack = hasSound
+		? h("div", { class: "tk tk-wave", style: `background-image:url(/media/${id}/wave.png)` }, waveCuts)
+		: null;
 	const rangesEl = h("div", { class: "tl-ranges" });
-	const lane = h("div", { class: "tl-lane", style: `background-image:url(/media/${id}/filmstrip.jpg)` }, segsEl, rangesEl);
-	const inner = h("div", { class: "tl-inner" }, ruler, lane, playhead);
+	const tracksEl = h("div", { class: "tl-tracks" }, layoutTrack, filmTrack, waveTrack, rangesEl);
+	const inner = h("div", { class: "tl-inner" }, ruler, tracksEl, playhead);
 	const scroller = h("div", { class: "tl-scroll" }, inner);
 	const pct = (time) => `${(time / duration) * 100}%`;
+	const picto = (layout) => h("span", { class: "picto", html: PICTO[layout] });
 
 	function renderRuler() {
 		ruler.replaceChildren();
@@ -544,29 +558,31 @@ export async function mountEditor(root, id) {
 	function renderTimeline() {
 		inner.style.width = `${zoom * 100}%`;
 		const width = inner.getBoundingClientRect().width || 1000;
-		segsEl.replaceChildren();
+		layoutTrack.replaceChildren();
+		const cuts = [];
 		for (const s of edit.segments) {
 			const px = ((s.end - s.start) / duration) * width;
 			const full = s.deleted ? "Cut" : LAYOUTS[s.layout].label;
 			const length = formatTime(s.end - s.start);
 			let label = null;
-			if (px >= 150) label = `${full} · ${length}`;
-			else if (px >= 96) label = full;
-			else if (px >= 46) label = s.deleted ? "Cut" : SHORT[s.layout];
-			segsEl.append(
+			if (px >= 170) label = `${full} · ${length}`;
+			else if (px >= 118) label = full;
+			else if (px >= 64) label = s.deleted ? "Cut" : SHORT[s.layout];
+			layoutTrack.append(
 				h(
 					"div",
 					{
-						class: `seg layout-${s.layout}${s.deleted ? " deleted" : ""}`,
+						class: `pill layout-${s.layout}${s.deleted ? " deleted" : ""}`,
 						style: `left:${pct(s.start)};width:${pct(s.end - s.start)}`,
 						title: `${full}: ${formatTime(s.start, true)} to ${formatTime(s.end, true)} (${length}). Double-click to select.`,
 					},
-					h("div", { class: "seg-bar" }, label ? h("span", {}, label) : null),
+					h("div", { class: "pill-in" }, px >= 34 && !s.deleted ? picto(s.layout) : null, label ? h("span", {}, label) : null),
 				),
 			);
+			if (s.deleted) cuts.push(h("div", { class: "cut", style: `left:${pct(s.start)};width:${pct(s.end - s.start)}` }));
 		}
 		edit.segments.slice(0, -1).forEach((s, i) => {
-			segsEl.append(
+			layoutTrack.append(
 				h("div", {
 					class: "tl-handle",
 					style: `left:${pct(s.end)}`,
@@ -575,6 +591,8 @@ export async function mountEditor(root, id) {
 				}),
 			);
 		});
+		filmCuts.replaceChildren(...cuts);
+		waveCuts.replaceChildren(...cuts.map((c) => c.cloneNode(true)));
 		renderRanges();
 	}
 
@@ -652,10 +670,7 @@ export async function mountEditor(root, id) {
 		const up = (e) => {
 			window.removeEventListener("pointermove", move);
 			window.removeEventListener("pointerup", up);
-			if (dragging) {
-				renderSidebar();
-				return;
-			}
+			if (dragging) return;
 			const time = timeAt(e.clientX);
 			if (event.shiftKey && Math.abs(time - before) > 0.1) {
 				// Shift-click: select from the playhead to here.
@@ -669,20 +684,37 @@ export async function mountEditor(root, id) {
 		window.addEventListener("pointerup", up);
 	});
 
-	lane.addEventListener("dblclick", (event) => {
+	tracksEl.addEventListener("dblclick", (event) => {
 		const s = edit.segments[segIndexAt(timeAt(event.clientX))];
 		const range = { a: s.start, b: s.end };
 		setSelection(event.shiftKey || event.metaKey ? [...sel, range] : [range]);
 	});
 
 	// ---------- transport ----------
-	const playBtn = h("button", { class: "btn round play", title: "Play or pause (Space)", onClick: togglePlay }, "▶");
+	const playBtn = h("button", { class: "play-btn", title: "Play or pause (Space)", onClick: togglePlay }, "▶");
 	const clockNow = h("span", { class: "clock-now" }, "0:00.0");
 	const clockTotal = h("span", { class: "clock-total" }, "0:00");
 	function updatePlayButton() {
 		playBtn.textContent = playing ? "❚❚" : "▶";
 		playBtn.classList.toggle("on", playing);
 	}
+	const jump = (seconds) => () => {
+		seek(t + seconds);
+		renderActions();
+	};
+	const transport = h(
+		"div",
+		{ class: "ed-transport" },
+		h("div", { class: "clock", title: "Position in the final video / final length" }, clockNow, h("span", { class: "clock-total" }, " / "), clockTotal),
+		h(
+			"div",
+			{ class: "transport-mid" },
+			h("button", { class: "skip-btn", title: "Back 5 seconds (Shift + ←)", onClick: jump(-5) }, "−5s"),
+			playBtn,
+			h("button", { class: "skip-btn", title: "Forward 5 seconds (Shift + →)", onClick: jump(5) }, "+5s"),
+		),
+		h("div", { class: "transport-end" }, lengthLabel),
+	);
 
 	const actions = h("div", { class: "actions" });
 
@@ -692,7 +724,7 @@ export async function mountEditor(root, id) {
 		const allCut = sel.length > 0 && parts.every((s) => s.deleted);
 		const here = edit.segments[segIndexAt(t)];
 		const scope = sel.length
-			? h("span", { class: "scope on" }, `${sel.length === 1 ? "1 range" : `${sel.length} ranges`} · ${formatTime(total, true)}`)
+			? h("span", { class: "scope on" }, `${sel.length === 1 ? "1 range" : `${sel.length} ranges`} selected · ${formatTime(total, true)}`)
 			: h("span", { class: "scope", title: "Nothing is selected, so a layout applies from the playhead until the next change" }, "From the playhead");
 		const active = (layout) =>
 			sel.length ? parts.every((s) => s.layout === layout) : here.layout === layout;
@@ -701,16 +733,17 @@ export async function mountEditor(root, id) {
 			hasBoth
 				? h(
 						"div",
-						{ class: "seg-buttons" },
+						{ class: "layout-buttons" },
 						Object.entries(LAYOUT_KEYS).map(([key, layout]) =>
 							h(
 								"button",
 								{
-									class: `seg-btn layout-${layout}${active(layout) ? " active" : ""}`,
+									class: `layout-btn layout-${layout}${active(layout) ? " active" : ""}`,
 									title: LAYOUTS[layout].hint,
 									onClick: () => setLayout(layout),
 								},
-								LAYOUTS[layout].label,
+								picto(layout),
+								h("span", {}, LAYOUTS[layout].label),
 								h("kbd", {}, key),
 							),
 						),
@@ -718,7 +751,7 @@ export async function mountEditor(root, id) {
 				: null,
 			h(
 				"button",
-				{ class: `btn small${allCut ? "" : " danger-ghost"}`, title: "Cut or bring back (Delete)", onClick: toggleCut },
+				{ class: `btn small${allCut || (!sel.length && here.deleted) ? "" : " danger-ghost"}`, title: "Cut or bring back (Delete)", onClick: toggleCut },
 				sel.length ? (allCut ? "Bring back" : "Cut selection") : here.deleted ? "Bring this part back" : "Cut this part",
 			),
 			sel.length || inPoint != null
@@ -726,6 +759,7 @@ export async function mountEditor(root, id) {
 				: null,
 		];
 		actions.replaceChildren(...items.filter(Boolean));
+		hint.hidden = sel.length > 0;
 	}
 
 	function clearSelection() {
@@ -745,11 +779,9 @@ export async function mountEditor(root, id) {
 		onInput: (e) => setZoom(Number(e.target.value)),
 	});
 
-	const transport = h(
+	const tools = h(
 		"div",
-		{ class: "transport" },
-		playBtn,
-		h("div", { class: "clock", title: "Position in the final video / final length" }, clockNow, h("span", { class: "muted" }, " / "), clockTotal),
+		{ class: "tl-tools" },
 		actions,
 		h("div", { class: "spacer" }),
 		h(
@@ -760,15 +792,27 @@ export async function mountEditor(root, id) {
 		),
 		h(
 			"div",
-			{ class: "zoom muted small" },
+			{ class: "zoom" },
 			h("button", { class: "btn small ghost", title: "Fit the whole recording", onClick: () => setZoom(1) }, "Fit"),
 			zoomInput,
 		),
 	);
+	const hint = h(
+		"p",
+		{ class: "tl-hint" },
+		"Drag across the timeline to select a range. Hold Shift and drag to add another. Double-click a part to select all of it.",
+	);
 
-	// ---------- sidebar ----------
-	const sidebar = h("aside", { class: "sidebar" });
+	// ---------- side panel ----------
+	const sidebar = h("aside", { class: "ed-side" });
 	const pctLabel = (v) => `${Math.round(v * 100)}%`;
+	const TABS = [
+		tracks.camera ? ["camera", "Camera"] : null,
+		["style", "Style"],
+		hasSound ? ["sound", "Sound"] : null,
+		["help", "Shortcuts"],
+	].filter(Boolean);
+	let tab = TABS[0][0];
 
 	function slider(label, value, min, max, step, format, onValue) {
 		const out = h("span", { class: "val" }, format(value));
@@ -795,103 +839,67 @@ export async function mountEditor(root, id) {
 			}),
 		);
 	}
-
-	function renderSidebar() {
-		const sections = [];
-
-		sections.push(
-			h(
-				"section",
-				{},
-				h("h3", {}, "Selection"),
-				sel.length
-					? [
-							h(
-								"div",
-								{ class: "range-list" },
-								sel.map((r, i) =>
-									h(
-										"div",
-										{ class: "range-row" },
-										h("button", { class: "link", title: "Jump to this range", onClick: () => seek(r.a, { keepPlaying: false }) }, `${formatTime(r.a, true)} → ${formatTime(r.b, true)}`),
-										h("span", { class: "muted small" }, formatTime(r.b - r.a, true)),
-										h("button", { class: "icon-btn plain", title: "Remove this range", onClick: () => setSelection(sel.filter((_, j) => j !== i)) }, "✕"),
-									),
-								),
-							),
-							h("p", { class: "muted small" }, "Pick a layout or Cut below the preview. Hold Shift and drag to add another range."),
-						]
-					: h(
-							"p",
-							{ class: "muted small" },
-							"Drag across the timeline to select a range. Hold Shift to add more ranges, or press I and O to mark a start and an end while it plays. Double-click a part to select all of it.",
-						),
+	const group = (title, ...content) => h("section", { class: "group" }, title ? h("h3", {}, title) : null, ...content);
+	const choice = (options, current, onPick) =>
+		h(
+			"div",
+			{ class: "choice" },
+			options.map(([value, label]) =>
+				h("button", { class: value === current ? "active" : "", onClick: () => value !== current && onPick(value) }, label),
 			),
 		);
 
-		if (tracks.camera) {
-			sections.push(
-				h(
-					"section",
-					{},
-					h("h3", {}, hasBoth ? "Camera bubble" : "Camera"),
-					hasBoth
-						? [
-								h(
-									"div",
-									{ class: "row" },
-									h(
-										"div",
-										{ class: "corner-pick" },
-										["tl", "tr", "bl", "br"].map((corner) =>
-											h("button", {
-												class: `corner ${corner}${!edit.bubble.pos && edit.bubble.corner === corner ? " active" : ""}`,
-												title: { tl: "Top left", tr: "Top right", bl: "Bottom left", br: "Bottom right" }[corner],
-												onClick: () =>
-													commit(() => {
-														edit.bubble.corner = corner;
-														edit.bubble.pos = null;
-													}),
+	function panelCamera() {
+		return [
+			hasBoth
+				? group(
+						"Position",
+						h(
+							"div",
+							{ class: "row" },
+							h(
+								"div",
+								{ class: "corner-pick" },
+								["tl", "tr", "bl", "br"].map((corner) =>
+									h("button", {
+										class: `corner ${corner}${!edit.bubble.pos && edit.bubble.corner === corner ? " active" : ""}`,
+										title: { tl: "Top left", tr: "Top right", bl: "Bottom left", br: "Bottom right" }[corner],
+										onClick: () =>
+											commit(() => {
+												edit.bubble.corner = corner;
+												edit.bubble.pos = null;
 											}),
-										),
-									),
-									h("p", { class: "muted small" }, edit.bubble.pos ? "Placed by hand. Pick a corner to snap it back." : "Pick a corner, or drag the bubble on the preview."),
+									}),
 								),
-								slider("Size", edit.bubble.size, 0.12, 0.5, 0.01, pctLabel, (v) => { edit.bubble.size = v; }),
-								h(
-									"div",
-									{ class: "seg-buttons" },
-									[["circle", "Circle"], ["rounded", "Rounded square"]].map(([shape, label]) =>
-										h(
-											"button",
-											{
-												class: `seg-btn${edit.bubble.shape === shape ? " active" : ""}`,
-												onClick: () => edit.bubble.shape !== shape && commit(() => { edit.bubble.shape = shape; }),
-											},
-											label,
-										),
-									),
-								),
-							]
-						: null,
-					h(
-						"label",
-						{ class: "row check" },
-						h("input", {
-							type: "checkbox", checked: !!edit.bubble.mirror,
-							onChange: (e) => commit(() => { edit.bubble.mirror = e.target.checked; }),
-						}),
-						h("span", {}, "Mirror my camera"),
-					),
+							),
+							h("p", { class: "muted small" }, edit.bubble.pos ? "Placed by hand. Pick a corner to snap it back." : "Pick a corner, or drag the bubble on the preview to put it anywhere."),
+						),
+					)
+				: null,
+			hasBoth
+				? group(
+						"Bubble",
+						slider("Size", edit.bubble.size, 0.12, 0.6, 0.01, pctLabel, (v) => { edit.bubble.size = v; }),
+						choice(Object.entries(SHAPES).map(([k, v]) => [k, v.label]), edit.bubble.shape, (shape) => commit(() => { edit.bubble.shape = shape; })),
+					)
+				: null,
+			group(
+				hasBoth ? "Options" : "Camera",
+				h(
+					"label",
+					{ class: "row check" },
+					h("input", { type: "checkbox", checked: !!edit.bubble.mirror, onChange: (e) => commit(() => { edit.bubble.mirror = e.target.checked; }) }),
+					h("span", {}, "Mirror my camera"),
 				),
-			);
-		}
+				hasBoth ? slider("Smooth switch between layouts", edit.transition, 0, 0.6, 0.05, (v) => (v ? `${v.toFixed(2)}s` : "Hard cut"), (v) => { edit.transition = v; }) : null,
+			),
+		];
+	}
 
-		sections.push(
-			h(
-				"section",
-				{},
-				h("h3", {}, "Look"),
+	function panelStyle() {
+		return [
+			group(
+				"Background",
 				h(
 					"div",
 					{ class: "swatches" },
@@ -904,53 +912,84 @@ export async function mountEditor(root, id) {
 						}),
 					),
 				),
-				tracks.screen
-					? [
-							slider("Space around the screen", edit.background.padding, 0, 0.12, 0.005, pctLabel, (v) => { edit.background.padding = v; }),
-							slider("Rounded corners", edit.background.radius, 0, 0.06, 0.002, (v) => `${Math.round(v * 1000) / 10}`, (v) => { edit.background.radius = v; }),
-						]
-					: null,
-				hasBoth
-					? slider("Smooth switch", edit.transition, 0, 0.6, 0.05, (v) => (v ? `${v.toFixed(2)}s` : "Hard cut"), (v) => { edit.transition = v; })
-					: null,
 			),
-		);
-
-		if (tracks.mic || tracks.system) {
-			sections.push(
-				h(
-					"section",
-					{},
-					h("h3", {}, "Sound"),
-					tracks.mic ? slider("Microphone", edit.audio.mic, 0, 2, 0.05, pctLabel, (v) => { edit.audio.mic = v; }) : null,
-					tracks.system ? slider("Computer sound", edit.audio.system, 0, 2, 0.05, pctLabel, (v) => { edit.audio.system = v; }) : null,
-				),
-			);
-		}
-
-		sections.push(
-			h(
-				"section",
-				{},
-				h("h3", {}, "Video size"),
+			tracks.screen
+				? group(
+						"Screen frame",
+						slider("Space around the screen", edit.background.padding, 0, 0.12, 0.005, pctLabel, (v) => { edit.background.padding = v; }),
+						slider("Rounded corners", edit.background.radius, 0, 0.06, 0.002, (v) => `${Math.round(v * 1000) / 10}`, (v) => { edit.background.radius = v; }),
+					)
+				: null,
+			group(
+				"Video size",
 				h(
 					"select",
 					{ onChange: (e) => commit(() => { edit.output = e.target.value; }) },
 					Object.entries(OUTPUTS).map(([key, o]) => h("option", { value: key, selected: edit.output === key }, o.label)),
 				),
 			),
-			h(
-				"section",
-				{ class: "keys muted small" },
-				h("h3", {}, "Shortcuts"),
-				h("p", {}, h("kbd", {}, "Space"), " play or pause"),
-				h("p", {}, h("kbd", {}, "I"), h("kbd", {}, "O"), " mark start and end of a range"),
-				hasBoth ? h("p", {}, h("kbd", {}, "1"), h("kbd", {}, "2"), h("kbd", {}, "3"), " set the layout") : null,
-				h("p", {}, h("kbd", {}, "⌫"), " cut or bring back  ", h("kbd", {}, "Esc"), " clear selection"),
-				h("p", {}, h("kbd", {}, "←"), h("kbd", {}, "→"), " move 1s (Shift 5s, Option 1 frame)"),
+		];
+	}
+
+	function panelSound() {
+		return [
+			group(
+				"Volume",
+				tracks.mic ? slider("Microphone", edit.audio.mic, 0, 2, 0.05, pctLabel, (v) => { edit.audio.mic = v; }) : null,
+				tracks.system ? slider("Computer sound", edit.audio.system, 0, 2, 0.05, pctLabel, (v) => { edit.audio.system = v; }) : null,
 			),
+		];
+	}
+
+	function panelHelp() {
+		const row = (keys, text) => h("div", { class: "key-row" }, h("span", { class: "keys" }, keys.map((k) => h("kbd", {}, k))), h("span", {}, text));
+		return [
+			group(
+				"Playback",
+				row(["Space"], "Play or pause"),
+				row(["←", "→"], "Move 1 second"),
+				row(["Shift", "←"], "Move 5 seconds"),
+				row(["Option", "←"], "Move 1 frame"),
+			),
+			group(
+				"Selecting",
+				row(["Drag"], "Select a range"),
+				row(["Shift", "Drag"], "Add another range"),
+				row(["I", "O"], "Mark start and end"),
+				row(["Cmd", "A"], "Select everything"),
+				row(["Esc"], "Clear the selection"),
+			),
+			group(
+				"Editing",
+				hasBoth ? row(["1", "2", "3"], "Screen + me, Me full screen, Screen only") : null,
+				row(["⌫"], "Cut or bring back"),
+				row(["Cmd", "Z"], "Undo"),
+			),
+		];
+	}
+
+	function renderSidebar() {
+		const panels = { camera: panelCamera, style: panelStyle, sound: panelSound, help: panelHelp };
+		sidebar.replaceChildren(
+			h(
+				"div",
+				{ class: "tabs" },
+				TABS.map(([key, label]) =>
+					h(
+						"button",
+						{
+							class: `tab${tab === key ? " active" : ""}`,
+							onClick: () => {
+								tab = key;
+								renderSidebar();
+							},
+						},
+						label,
+					),
+				),
+			),
+			h("div", { class: "tab-body" }, panels[tab]().filter(Boolean)),
 		);
-		sidebar.replaceChildren(...sections);
 	}
 
 	// ---------- export ----------
@@ -1031,8 +1070,9 @@ export async function mountEditor(root, id) {
 			{ class: "editor" },
 			h(
 				"header",
-				{ class: "topbar" },
-				h("button", { class: "btn ghost", onClick: () => go("#/") }, "← Library"),
+				{ class: "ed-top" },
+				h("button", { class: "btn ghost", onClick: () => go("#/") }, "← Recordings"),
+				h("div", { class: "divider" }),
 				nameInput,
 				h(
 					"div",
@@ -1042,12 +1082,16 @@ export async function mountEditor(root, id) {
 				),
 				saveLabel,
 				h("div", { class: "spacer" }),
-				lengthLabel,
 				watchLink,
 				exportBtn,
 			),
-			h("div", { class: "editor-main" }, h("div", { class: "stage-wrap" }, canvas), sidebar),
-			h("div", { class: "editor-bottom" }, transport, scroller),
+			h(
+				"div",
+				{ class: "ed-body" },
+				h("div", { class: "ed-center" }, h("div", { class: "ed-stage" }, canvas), transport),
+				sidebar,
+			),
+			h("div", { class: "ed-timeline" }, tools, scroller, hint),
 			mediaHost,
 			modal,
 		),

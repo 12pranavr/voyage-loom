@@ -122,7 +122,7 @@ async function render() {
 		unmount = null;
 	}
 	leaveGuard = null;
-	document.body.className = parts[0] === "edit" ? "theme-dark" : "theme-light";
+	document.body.className = "theme-light";
 	app.replaceChildren();
 	window.scrollTo(0, 0);
 	try {
