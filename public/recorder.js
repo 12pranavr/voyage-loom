@@ -576,7 +576,8 @@ export async function mountRecorder(root, params) {
 		}
 		startBtn.disabled = true;
 		// Both of these must be asked for straight from the click, so no awaiting in between.
-		nativeScreen = wantScreen && !demo && nativeOk && screenMode === "whole";
+		const demoNative = !!demo && params.get("native") === "1";
+		nativeScreen = wantScreen && nativeOk && (demoNative || (!demo && screenMode === "whole"));
 		const screenRequest =
 			wantScreen && !demo && !nativeScreen
 				? navigator.mediaDevices.getDisplayMedia({
@@ -851,12 +852,25 @@ export async function mountRecorder(root, params) {
 	pauseBtn.addEventListener("click", togglePause);
 	stopBtn.addEventListener("click", () => stop());
 
+	// Start stays off until the camera and microphone are ready, so a recording
+	// can never begin without them by accident.
+	startBtn.disabled = true;
+	startBtn.textContent = "Getting camera and microphone…";
+	const waitingNote = setTimeout(() => {
+		if (startBtn.disabled && !note.textContent) {
+			note.textContent = "Still waiting for the camera and microphone. If Chrome is asking for permission, choose Allow.";
+		}
+	}, 4000);
 	renderCorners();
 	nativeOk = await api("/api/info").then((info) => !!info.nativeCapture).catch(() => false);
 	renderMode();
 	await loadDevices();
 	await openCamera();
 	await openMic();
+	clearTimeout(waitingNote);
+	if (note.textContent.startsWith("Still waiting")) note.textContent = "";
+	startBtn.disabled = false;
+	startBtn.textContent = "Start recording";
 
 	if (demoMode === "auto") {
 		const secs = Number(params.get("secs")) || 6;
