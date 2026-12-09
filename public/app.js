@@ -16,7 +16,11 @@ export async function api(path, options = {}) {
 	if (options.keepalive) init.keepalive = true;
 	const res = await fetch(path, init);
 	const data = await res.json().catch(() => ({}));
-	if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+	if (!res.ok) {
+		const error = new Error(data.error || `Request failed (${res.status})`);
+		error.data = data;
+		throw error;
+	}
 	return data;
 }
 

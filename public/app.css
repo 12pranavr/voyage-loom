@@ -531,3 +531,10 @@ body.theme-light {
 }
 .tl-hint.on { color: var(--accent); font-weight: 600; }
 .tl-hint.tool-on { color: var(--ink); font-weight: 600; }
+
+/* ---------- recorder: screen mode and problems ---------- */
+.mode-row { display: flex; flex-direction: column; gap: 8px; margin: -4px 0 2px 26px; }
+.mode-row .choice { max-width: 340px; }
+.mode-row p { margin: 0; }
+.problem { padding: 12px 14px; border-radius: 12px; border: 1px solid #f3c3c9; background: #fdeef0; color: #7a1522; display: flex; flex-direction: column; gap: 8px; }
+.problem p { margin: 0; }

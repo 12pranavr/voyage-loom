@@ -51,9 +51,10 @@ let videoEncoder = "libx264";
 const jobs = new Map();
 
 class HttpError extends Error {
-	constructor(status, message) {
+	constructor(status, message, extra = {}) {
 		super(message);
 		this.status = status;
+		this.extra = extra;
 	}
 }
 
@@ -171,6 +172,80 @@ async function listProjects() {
 	return out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
+// ---------- native whole-screen capture ----------
+// A small Mac helper records the display itself, so the floating bubble can be
+// left out of the picture. The browser still records the camera and microphone.
+
+const CAPTURE_BIN = path.join(APP_DIR, "bin", "vl-capture");
+const captures = new Map();
+const nativeCaptureAvailable = () => process.platform === "darwin" && fs.existsSync(CAPTURE_BIN);
+
+function startCapture(id) {
+	const dir = recDir(id);
+	if (captures.has(id)) throw new HttpError(409, "This recording is already capturing the screen");
+	if (!nativeCaptureAvailable()) throw new HttpError(501, "Whole-screen capture is not installed");
+	const child = spawn(CAPTURE_BIN, ["--out", path.join(dir, "screen.native.mp4")], { stdio: ["pipe", "pipe", "pipe"] });
+	const capture = { child, closed: new Promise((resolve) => child.on("close", resolve)) };
+	captures.set(id, capture);
+	child.on("close", () => captures.delete(id));
+	child.stdin.on("error", () => {});
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		let buffer = "";
+		const fail = (err) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			child.kill();
+			reject(err);
+		};
+		const timer = setTimeout(() => fail(new HttpError(504, "The screen capture did not start in time")), 12000);
+		child.stdout.on("data", (chunk) => {
+			buffer += chunk.toString();
+			let nl;
+			while ((nl = buffer.indexOf("\n")) >= 0) {
+				const line = buffer.slice(0, nl);
+				buffer = buffer.slice(nl + 1);
+				let event;
+				try {
+					event = JSON.parse(line);
+				} catch {
+					continue;
+				}
+				if (event.event === "started" && !settled) {
+					settled = true;
+					clearTimeout(timer);
+					resolve({ wall: event.wall, width: event.width, height: event.height });
+				} else if (event.event === "error") {
+					fail(
+						event.permission
+							? new HttpError(403, "macOS has not allowed screen recording for Voyage Loom yet.", { permission: true })
+							: new HttpError(500, `Screen capture failed: ${event.message}`),
+					);
+				}
+			}
+		});
+		child.on("error", (err) => fail(new HttpError(500, `Could not start screen capture: ${err.message}`)));
+		child.on("close", () => fail(new HttpError(500, "Screen capture stopped before it started")));
+	});
+}
+
+function tellCapture(id, command) {
+	const capture = captures.get(id);
+	if (!capture) return false;
+	capture.child.stdin.write(`${command}\n`);
+	return true;
+}
+
+async function stopCapture(id) {
+	const capture = captures.get(id);
+	if (!capture) return;
+	capture.child.stdin.end("stop\n");
+	const timer = setTimeout(() => capture.child.kill(), 15000);
+	await capture.closed;
+	clearTimeout(timer);
+}
+
 // ---------- recording ----------
 
 async function createRecording(body) {
@@ -231,6 +306,17 @@ async function appendChunk(id, track, seq, req) {
 
 // Rewrites the browser's streaming file into a normal, seekable file.
 async function tidyTrack(dir, track) {
+	if (track === "screen") {
+		const nativeFile = path.join(dir, "screen.native.mp4");
+		if (fs.existsSync(nativeFile)) {
+			const info = await probe(nativeFile);
+			if (info.video && info.duration > 0) {
+				await fsp.rename(nativeFile, path.join(dir, "screen.mp4"));
+				await fsp.rm(path.join(dir, "screen.raw"), { force: true });
+				return { file: "screen.mp4", duration: info.duration, width: info.video.width, height: info.video.height, codec: info.video.codec };
+			}
+		}
+	}
 	const rawFile = path.join(dir, `${track}.raw`);
 	const stat = await fsp.stat(rawFile).catch(() => null);
 	if (!stat || stat.size < 200) return null;
@@ -288,6 +374,7 @@ async function finalizeRecording(id, body) {
 	const dir = recDir(id);
 	const project = await loadProject(id);
 	if (project.status === "ready") return project;
+	await stopCapture(id);
 	const tracks = {};
 	for (const track of TRACKS) {
 		const tidy = await tidyTrack(dir, track);
@@ -566,7 +653,17 @@ async function route(req, res) {
 	if (parts[0] === "api") {
 		if (parts[1] === "health") return sendJson(res, 200, { ok: true, app: "voyage-loom" });
 		if (parts[1] === "info") {
-			return sendJson(res, 200, { dataDir: DATA_DIR, recordings: REC_DIR, exports: EXP_DIR, encoder: videoEncoder });
+			return sendJson(res, 200, {
+				dataDir: DATA_DIR,
+				recordings: REC_DIR,
+				exports: EXP_DIR,
+				encoder: videoEncoder,
+				nativeCapture: nativeCaptureAvailable(),
+			});
+		}
+		if (parts[1] === "open-screen-settings" && method === "POST") {
+			spawn("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"], { stdio: "ignore" }).unref();
+			return sendJson(res, 200, { ok: true });
 		}
 		if (parts[1] === "jobs" && parts[2] && method === "GET") {
 			const job = jobs.get(parts[2]);
@@ -600,6 +697,16 @@ async function route(req, res) {
 				if (!Number.isInteger(seq) || seq < 0) throw new HttpError(400, "Bad chunk number");
 				await appendChunk(id, parts[4], seq, req);
 				return sendJson(res, 200, { ok: true });
+			} else if (action === "capture" && method === "POST") {
+				const project = await loadProject(id);
+				if (project.status !== "recording") throw new HttpError(409, "This recording is not in progress");
+				if (parts[4] === "start") return sendJson(res, 200, await startCapture(id));
+				if (parts[4] === "pause" || parts[4] === "resume") return sendJson(res, 200, { ok: tellCapture(id, parts[4]) });
+				if (parts[4] === "stop") {
+					await stopCapture(id);
+					return sendJson(res, 200, { ok: true });
+				}
+				throw new HttpError(404, "Not found");
 			} else if (action === "finalize" && method === "POST") {
 				return sendJson(res, 200, await finalizeRecording(id, await readJson(req)));
 			} else if (action === "export" && method === "POST") {
@@ -674,10 +781,18 @@ const server = http.createServer(async (req, res) => {
 	} catch (err) {
 		const status = err instanceof HttpError ? err.status : 500;
 		if (status === 500) console.error(err);
-		if (!res.headersSent) sendJson(res, status, { error: err.message || "Something went wrong" });
+		if (!res.headersSent) sendJson(res, status, { error: err.message || "Something went wrong", ...(err.extra || {}) });
 		else res.destroy();
 	}
 });
+
+// If the app is shut down mid-recording, close the screen file properly first.
+for (const sig of ["SIGTERM", "SIGINT"]) {
+	process.on(sig, async () => {
+		await Promise.all([...captures.keys()].map((id) => stopCapture(id)));
+		process.exit(0);
+	});
+}
 
 await fsp.mkdir(REC_DIR, { recursive: true });
 await fsp.mkdir(EXP_DIR, { recursive: true });

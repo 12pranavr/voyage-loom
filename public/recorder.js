@@ -170,6 +170,9 @@ export async function mountRecorder(root, params) {
 	let runningSince = 0;
 	let ticker = null;
 	let disposed = false;
+	let nativeScreen = false; // the Mac helper is recording the screen (bubble left out)
+	let nativeOk = false;
+	let screenMode = prefs.get("screenMode", "whole"); // whole | pick
 	let float = null; // the floating bubble window
 	let floatRect = null;
 	let wholeScreen = false;
@@ -189,6 +192,7 @@ export async function mountRecorder(root, params) {
 	const nameInput = h("input", { type: "text", placeholder: "Name (optional)", maxLength: 120 });
 	const startBtn = h("button", { class: "btn primary big" }, "Start recording");
 	const note = h("p", { class: "muted small" });
+	const problem = h("div", { class: "problem", hidden: true });
 	const cornerPick = h("div", { class: "corner-pick" });
 	const cornerLabel = h("span", { class: "muted small" });
 	const canFloat = "documentPictureInPicture" in window;
@@ -219,10 +223,42 @@ export async function mountRecorder(root, params) {
 		);
 	}
 
+	const modeChoice = h("div", { class: "choice" });
+	const modeNote = h("p", { class: "muted small" });
+	const modeRow = h("div", { class: "mode-row", hidden: true }, modeChoice, modeNote);
+	function renderMode() {
+		modeRow.hidden = !nativeOk || !useScreen.checked;
+		modeChoice.replaceChildren(
+			...[
+				["whole", "Whole screen"],
+				["pick", "A window or tab"],
+			].map(([value, label]) =>
+				h(
+					"button",
+					{
+						class: screenMode === value ? "active" : "",
+						onClick: (e) => {
+							e.preventDefault();
+							screenMode = value;
+							prefs.set("screenMode", value);
+							renderMode();
+						},
+					},
+					label,
+				),
+			),
+		);
+		modeNote.textContent =
+			screenMode === "whole"
+				? "Records everything on your screen. Your floating bubble stays out of the video: only you see it."
+				: "Chrome asks which window or tab to record. The floating bubble is not in the video.";
+	}
+
 	const setupOptions = h(
 		"div",
 		{ class: "rec-options" },
 		h("label", { class: "row check" }, useScreen, h("span", {}, "Record my screen")),
+		modeRow,
 		h("label", { class: "row" }, h("span", { class: "label" }, "Camera"), camSelect),
 		h(
 			"label",
@@ -236,6 +272,7 @@ export async function mountRecorder(root, params) {
 			? h("label", { class: "row check" }, useFloat, h("span", {}, "Show my floating bubble while recording (face, timer, Pause and Stop)"))
 			: null,
 		h("div", { class: "btn-row" }, startBtn),
+		problem,
 		note,
 		h(
 			"p",
@@ -388,6 +425,7 @@ export async function mountRecorder(root, params) {
 	});
 	useScreen.addEventListener("change", () => {
 		if (!cameraOnly) prefs.set("screen", useScreen.checked ? "1" : "0");
+		renderMode();
 	});
 
 	// ---------- floating bubble (stays on top of every app) ----------
@@ -530,6 +568,7 @@ export async function mountRecorder(root, params) {
 
 	async function start() {
 		if (state !== "setup") return;
+		problem.hidden = true;
 		const wantScreen = useScreen.checked;
 		if (!wantScreen && !camStream) {
 			toast("Turn on the screen or a camera to record.", "error");
@@ -537,8 +576,9 @@ export async function mountRecorder(root, params) {
 		}
 		startBtn.disabled = true;
 		// Both of these must be asked for straight from the click, so no awaiting in between.
+		nativeScreen = wantScreen && !demo && nativeOk && screenMode === "whole";
 		const screenRequest =
-			wantScreen && !demo
+			wantScreen && !demo && !nativeScreen
 				? navigator.mediaDevices.getDisplayMedia({
 						video: { frameRate: { ideal: 30, max: 30 }, width: { max: 2560 }, height: { max: 1600 } },
 						audio: true,
@@ -550,7 +590,7 @@ export async function mountRecorder(root, params) {
 		const openedForThis = canFloat && useFloat.checked && !float;
 		const floatReady = openedForThis ? openFloat() : Promise.resolve();
 		try {
-			if (wantScreen) screenStream = demo ? demo.screen : await screenRequest;
+			if (wantScreen && !nativeScreen) screenStream = demo ? demo.screen : await screenRequest;
 		} catch (err) {
 			startBtn.disabled = false;
 			await floatReady;
@@ -564,6 +604,7 @@ export async function mountRecorder(root, params) {
 			: screenStream?.getVideoTracks()[0]?.getSettings?.().displaySurface === "monitor";
 
 		const plan = [];
+		if (nativeScreen) plan.push({ track: "screen", native: true, options: { mimeType: "native" } });
 		const videoType = pickType(VIDEO_TYPES);
 		const audioType = pickType(AUDIO_TYPES);
 		if (screenStream) {
@@ -604,7 +645,8 @@ export async function mountRecorder(root, params) {
 				},
 			});
 			recordingId = created.id;
-			recorders = plan.map((p) => {
+			if (nativeScreen) uploaders.screen = { failed: null, flush: async () => {} };
+			recorders = plan.filter((p) => !p.native).map((p) => {
 				const rec = new MediaRecorder(p.stream, p.options);
 				const uploader = makeUploader(recordingId, p.track);
 				uploaders[p.track] = uploader;
@@ -635,15 +677,27 @@ export async function mountRecorder(root, params) {
 		setupOptions.hidden = true;
 		livePanel.hidden = false;
 
+		if (nativeScreen) {
+			try {
+				const capture = await api(`/api/recordings/${recordingId}/capture/start`, { method: "POST" });
+				startedAt.screen = capture.wall;
+			} catch (err) {
+				backToSetup();
+				showCaptureProblem(err);
+				return;
+			}
+		}
 		for (const r of recorders) {
-			startedAt[r.track] = performance.now();
+			startedAt[r.track] = Date.now();
 			r.rec.start(1000);
 		}
 		screenStream?.getVideoTracks()[0]?.addEventListener("ended", () => stop());
 		currentLayout = uploaders.screen && uploaders.camera ? "bubble" : uploaders.camera ? "camera" : "screen";
 		state = "recording";
 		runningSince = performance.now();
-		liveTip.textContent = wholeScreen
+		liveTip.textContent = nativeScreen
+			? "Recording your whole screen. The floating bubble is not in the video, only you can see it. Switch to what you want to show. Stop from the bubble or from here."
+			: wholeScreen
 			? "You are recording your whole screen, including this page while it is in front. Switch to what you want to show, and park the floating bubble where you want your face: the final video puts a clean bubble on that spot. Stop from the bubble, from here, or with Chrome's \"Stop sharing\" button."
 			: "Switch to the window you are sharing. Stop from the floating bubble, from here, or with Chrome's \"Stop sharing\" button.";
 		renderLayoutButtons();
@@ -661,16 +715,69 @@ export async function mountRecorder(root, params) {
 		}, 250);
 	}
 
+	function backToSetup() {
+		clearInterval(ticker);
+		state = "setup";
+		recorders = [];
+		uploaders = {};
+		startedAt = {};
+		markers = [];
+		countdown.hidden = true;
+		stage.hidden = false;
+		livePanel.hidden = true;
+		setupOptions.hidden = false;
+		startBtn.disabled = false;
+		setLeaveGuard(null);
+		document.title = originalTitle;
+		updateFloat();
+	}
+
+	function showCaptureProblem(err) {
+		const needsPermission = !!err.data?.permission;
+		problem.replaceChildren(
+			h("strong", {}, needsPermission ? "macOS needs your OK to record the screen" : "Whole-screen recording could not start"),
+			h(
+				"p",
+				{},
+				needsPermission
+					? "Open Screen Recording settings, turn on Terminal (that is what runs Voyage Loom), then double-click Stop Voyage Loom and Start Voyage Loom again."
+					: err.message,
+			),
+			h(
+				"div",
+				{ class: "btn-row" },
+				needsPermission
+					? h("button", { class: "btn small", onClick: () => api("/api/open-screen-settings", { method: "POST" }) }, "Open Screen Recording settings")
+					: null,
+				h(
+					"button",
+					{
+						class: "btn small ghost",
+						onClick: () => {
+							screenMode = "pick";
+							renderMode();
+							problem.hidden = true;
+						},
+					},
+					"Use \"A window or tab\" instead",
+				),
+			),
+		);
+		problem.hidden = false;
+	}
+
 	function togglePause() {
 		if (state === "recording") {
 			elapsedBefore = elapsed();
 			state = "paused";
 			recorders.forEach((r) => r.rec.state === "recording" && r.rec.pause());
+			if (nativeScreen) api(`/api/recordings/${recordingId}/capture/pause`, { method: "POST" }).catch(() => {});
 			pauseBtn.textContent = "Resume";
 			liveStatus.textContent = "Paused";
 			livePanel.classList.add("paused");
 		} else if (state === "paused") {
 			recorders.forEach((r) => r.rec.state === "paused" && r.rec.resume());
+			if (nativeScreen) api(`/api/recordings/${recordingId}/capture/resume`, { method: "POST" }).catch(() => {});
 			state = "recording";
 			runningSince = performance.now();
 			pauseBtn.textContent = "Pause";
@@ -704,6 +811,7 @@ export async function mountRecorder(root, params) {
 					}),
 			),
 		);
+		if (nativeScreen) await api(`/api/recordings/${recordingId}/capture/stop`, { method: "POST" }).catch(() => {});
 		if (!demo) {
 			stopStream(screenStream);
 			stopStream(camStream);
@@ -744,6 +852,8 @@ export async function mountRecorder(root, params) {
 	stopBtn.addEventListener("click", () => stop());
 
 	renderCorners();
+	nativeOk = await api("/api/info").then((info) => !!info.nativeCapture).catch(() => false);
+	renderMode();
 	await loadDevices();
 	await openCamera();
 	await openMic();

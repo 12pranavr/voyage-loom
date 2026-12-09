@@ -7,6 +7,9 @@ Exports/*
 !Recordings/.gitkeep
 !Exports/.gitkeep
 
+# Built on this Mac from native/ by the Start launcher
+bin/
+
 # Local runtime files
 .voyage-loom.log
 .DS_Store

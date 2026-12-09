@@ -15,6 +15,11 @@ else
 		exit 1
 	fi
 	[ -d node_modules ] || npm install --no-fund --no-audit
+	# Build the whole-screen capture helper once (needs Xcode's Swift compiler).
+	if [ ! -x bin/vl-capture ] && command -v swiftc >/dev/null 2>&1; then
+		mkdir -p bin
+		swiftc -O -swift-version 5 -o bin/vl-capture native/vl-capture.swift 2>/dev/null || echo "Could not build the screen capture helper; Chrome's own screen picker will be used."
+	fi
 	nohup node server.mjs > .voyage-loom.log 2>&1 &
 	disown
 	for i in {1..60}; do
