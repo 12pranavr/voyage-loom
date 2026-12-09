@@ -330,7 +330,13 @@ export async function mountLibrary(root, folderId = null) {
 					folderName ? h("span", { class: "pill folder" }, folderName) : null,
 					rec.shared ? h("span", { class: "pill shared" }, "Shared") : null,
 					h("span", { class: `pill${rec.exported ? " done" : ""}` }, rec.exported ? "Exported" : "Not exported yet"),
-					h("span", {}, ago(rec.createdAt)),
+				),
+				// Length and age are spelled out so "11 minutes ago" is never read as an 11-minute video.
+				h(
+					"div",
+					{ class: "card-facts" },
+					h("span", { class: "fact", title: "How long the video is" }, icon("clock"), h("strong", {}, length(rec.duration)), " long"),
+					h("span", { class: "fact muted", title: new Date(rec.createdAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) }, `Recorded ${ago(rec.createdAt).replace(/^Just now$/, "just now")}`),
 				),
 			),
 			h(
