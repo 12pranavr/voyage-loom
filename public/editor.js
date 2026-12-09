@@ -13,9 +13,11 @@ import {
 	envelope,
 	formatTime,
 	geometry,
+	hasBackground,
 	layoutIntervals,
 	mergeSame,
 	normalizeRanges,
+	outputSize,
 	outputTimeline,
 	snap,
 	sourceToOutput,
@@ -945,30 +947,60 @@ export async function mountEditor(root, id) {
 					{ class: "swatches" },
 					Object.entries(BACKGROUNDS).map(([key, bg]) =>
 						h("button", {
-							class: `swatch${edit.background.preset === key ? " active" : ""}`,
-							title: bg.label,
-							style: `background:linear-gradient(135deg,${bg.c0},${bg.c1})`,
-							onClick: () => edit.background.preset !== key && commit(() => { edit.background.preset = key; }),
+							class: `swatch${key === "none" ? " none" : ""}${(edit.background.preset || "none") === key ? " active" : ""}`,
+							title: key === "none" ? "No background: the video fills the frame" : bg.label,
+							style: key === "none" ? "" : `background:linear-gradient(135deg,${bg.c0},${bg.c1})`,
+							onClick: () => (edit.background.preset || "none") !== key && commit(() => { edit.background.preset = key; }),
 						}),
 					),
 				),
+				h(
+					"p",
+					{ class: "muted small" },
+					hasBackground(edit) ? "A coloured background sits behind your screen." : "No background: your recording fills the whole video.",
+				),
 			),
-			tracks.screen
+			group(
+				"Frame shape",
+				choice(
+					[
+						tracks.screen ? ["screen", "Match screen"] : null,
+						["wide", "16:9"],
+						["vertical", "9:16"],
+						["square", "1:1"],
+					].filter(Boolean),
+					frameShape(),
+					setFrameShape,
+				),
+				h("p", { class: "muted small" }, frameShape() === "screen" ? "The video has the same shape as your screen, so there are no bars." : "A fixed shape. Bars appear where your screen does not fill it."),
+			),
+			tracks.screen && hasBackground(edit)
 				? group(
 						"Screen frame",
 						slider("Space around the screen", edit.background.padding, 0, 0.12, 0.005, pctLabel, (v) => { edit.background.padding = v; }),
 						slider("Rounded corners", edit.background.radius, 0, 0.06, 0.002, (v) => `${Math.round(v * 1000) / 10}`, (v) => { edit.background.radius = v; }),
 					)
 				: null,
-			group(
-				"Video size",
-				h(
-					"select",
-					{ onChange: (e) => commit(() => { edit.output = e.target.value; }) },
-					Object.entries(OUTPUTS).map(([key, o]) => h("option", { value: key, selected: edit.output === key }, o.label)),
-				),
-			),
 		];
+	}
+
+	// "screen" = shaped like the recorded screen; otherwise a fixed 16:9, 9:16 or 1:1 frame.
+	function frameShape() {
+		if (edit.output === "vertical" || edit.output === "square") return edit.output;
+		return edit.fit === "screen" && tracks.screen ? "screen" : "wide";
+	}
+	function setFrameShape(shape) {
+		commit(() => {
+			const tier = ["1080p", "1440p", "4k"].includes(edit.output) ? edit.output : edit.lastTier || "1080p";
+			if (shape === "vertical" || shape === "square") {
+				if (["1080p", "1440p", "4k"].includes(edit.output)) edit.lastTier = edit.output;
+				edit.output = shape;
+				edit.fit = "fixed";
+			} else {
+				edit.output = tier;
+				edit.fit = shape === "screen" ? "screen" : "fixed";
+			}
+		});
 	}
 
 	function panelSound() {
@@ -1104,11 +1136,21 @@ export async function mountEditor(root, id) {
 			toast("Every part is cut, so there is nothing to export.", "error");
 			return;
 		}
-		const pick = { output: OUTPUTS[edit.output] ? edit.output : "1080p", fps: edit.fps === 60 ? 60 : 30, quality: edit.quality === "high" ? "high" : "standard" };
+		const pick = {
+			tier: ["1080p", "1440p", "4k"].includes(edit.output) ? edit.output : edit.lastTier || "1080p",
+			shape: frameShape(),
+			fps: edit.fps === 60 ? 60 : 30,
+			quality: edit.quality === "high" ? "high" : "standard",
+		};
+		const chosen = () => ({
+			output: pick.shape === "vertical" || pick.shape === "square" ? pick.shape : pick.tier,
+			fit: pick.shape === "screen" ? "screen" : "fixed",
+		});
 		const body = h("div", { class: "export-options" });
 		const source = tracks.screen || tracks.camera;
 		const render = () => {
-			const out = OUTPUTS[pick.output];
+			const size = outputSize({ ...edit, ...chosen() }, tracks);
+			const out = { width: size.W, height: size.H, label: OUTPUTS[chosen().output].label };
 			const megabits = Math.max(6, Math.round(((out.width * out.height) / (1920 * 1080)) * 10 * (pick.fps === 60 ? 1.4 : 1) * (pick.quality === "high" ? 1.6 : 1)));
 			const megabytes = Math.round((megabits * tl.duration) / 8);
 			const upscaled = source && out.width > source.width * 1.15 && out.height > source.height * 1.15;
@@ -1136,8 +1178,10 @@ export async function mountEditor(root, id) {
 					),
 				);
 			body.replaceChildren(
-				row("Resolution", [["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"]], "output"),
-				row("Shape", [[["1080p", "1440p", "4k"].includes(pick.output) ? pick.output : "1080p", "Wide 16:9"], ["vertical", "Vertical 9:16"], ["square", "Square"]], "output"),
+				pick.shape === "vertical" || pick.shape === "square"
+					? null
+					: row("Resolution", [["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"]], "tier"),
+				row("Shape", [tracks.screen ? ["screen", "Match screen"] : null, ["wide", "16:9"], ["vertical", "9:16"], ["square", "1:1"]].filter(Boolean), "shape"),
 				row("Frame rate", [[30, "30 fps"], [60, "60 fps"]], "fps"),
 				row("Quality", [["standard", "Standard"], ["high", "High"]], "quality"),
 				h(
@@ -1163,9 +1207,11 @@ export async function mountEditor(root, id) {
 					{
 						class: "btn primary",
 						onClick: () => {
-							if (pick.output !== edit.output || pick.fps !== (edit.fps || 30) || pick.quality !== (edit.quality || "standard")) {
+							const next = chosen();
+							if (next.output !== edit.output || next.fit !== (edit.fit || "fixed") || pick.fps !== (edit.fps || 30) || pick.quality !== (edit.quality || "standard")) {
 								commit(() => {
-									edit.output = pick.output;
+									edit.output = next.output;
+									edit.fit = next.fit;
 									edit.fps = pick.fps;
 									edit.quality = pick.quality;
 								});
@@ -1227,13 +1273,13 @@ export async function mountEditor(root, id) {
 				h("input", { type: "text", class: "link-field", readOnly: true, value: share.url, onFocus: (ev) => ev.target.select() }),
 				outdated
 					? h("p", { class: "muted small" }, "You exported a newer version since sharing. The link still plays the older one until you update it.")
-					: h("p", { class: "muted small" }, `Shared ${new Date(share.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}. The link is not listed anywhere; only people you send it to can open it.`),
+					: h("p", { class: "muted small" }, `Shared ${new Date(share.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}${share.sources?.length ? ` in ${share.sources.map((x) => x.label).join(" and ")}` : ""}. The link is not listed anywhere; only people you send it to can open it.`),
 				h(
 					"div",
 					{ class: "btn-row" },
 					copy,
 					h("a", { class: "btn", href: share.url, target: "_blank" }, "Open"),
-					outdated ? h("button", { class: "btn", onClick: runShare }, "Update shared video") : null,
+					h("button", { class: "btn", onClick: runShare }, outdated ? "Update shared video" : "Upload again"),
 					h("div", { class: "spacer" }),
 					h("button", { class: "btn ghost danger-ghost", onClick: stopSharing }, "Stop sharing"),
 				),
@@ -1261,7 +1307,7 @@ export async function mountEditor(root, id) {
 			let job = await api(`/api/recordings/${id}/share`, { method: "POST" });
 			while (job.status === "running" && !disposed) {
 				bar.style.width = `${Math.round(job.progress * 100)}%`;
-				label.textContent = `${Math.round(job.progress * 100)}% uploaded`;
+				label.textContent = `${job.stage || "Working"} · ${Math.round(job.progress * 100)}%`;
 				await new Promise((r) => setTimeout(r, 400));
 				job = await api(`/api/jobs/${job.id}`);
 			}

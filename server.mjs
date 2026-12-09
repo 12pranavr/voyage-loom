@@ -605,6 +605,7 @@ async function updateProject(id, body) {
 			...project.edit,
 			transition: Number.isFinite(e.transition) ? Math.min(1, Math.max(0, e.transition)) : project.edit.transition,
 			output: typeof e.output === "string" ? e.output.slice(0, 20) : project.edit.output,
+			fit: e.fit === "screen" || e.fit === "fixed" ? e.fit : project.edit.fit || "fixed",
 			fps: e.fps === 60 || e.fps === 30 ? e.fps : project.edit.fps || 30,
 			quality: e.quality === "high" || e.quality === "standard" ? e.quality : project.edit.quality || "standard",
 			segments: cleanSegments(e.segments ?? project.edit.segments, project.duration, project.tracks),
@@ -710,6 +711,7 @@ async function runExport(project, job) {
 		duration: plan.duration,
 		width: plan.width,
 		height: plan.height,
+		fps: plan.fps,
 	};
 	await saveProject(fresh);
 	job.progress = 1;
@@ -741,34 +743,89 @@ function startShare(project) {
 	return job;
 }
 
+// What a shared video is called, by its height.
+const shareLabel = (height) => (height >= 1900 ? "4K" : height >= 1400 ? "1440p" : height >= 1000 ? "1080p" : `${height}p`);
+
+// Re-encodes the export into something that streams smoothly over the internet.
+async function makeStreamCopy(source, out, { maxWidth, maxHeight, fps, megabits }) {
+	const scale = `scale=w='min(iw,${maxWidth})':h='min(ih,${maxHeight})':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+	const codec =
+		videoEncoder === "h264_videotoolbox"
+			? ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", `${megabits}M`, "-maxrate", `${Math.round(megabits * 1.5)}M`, "-bufsize", `${megabits * 2}M`, "-allow_sw", "1"]
+			: ["-c:v", "libx264", "-preset", "veryfast", "-b:v", `${megabits}M`, "-maxrate", `${Math.round(megabits * 1.5)}M`, "-bufsize", `${megabits * 2}M`];
+	const result = await runFfmpeg([
+		"-y", "-hide_banner", "-loglevel", "error", "-i", source,
+		"-vf", `${scale},fps=${fps}`, ...codec, "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out,
+	]);
+	if (result.code !== 0) throw new Error(`Could not prepare the video for sharing.\n${result.stderr.slice(-500)}`);
+	const info = await probe(out);
+	return { file: out, width: info.video.width, height: info.video.height };
+}
+
 async function runShare(project, job) {
 	const exportFile = project.lastExport?.file;
 	if (!exportFile || !fs.existsSync(exportFile)) throw new Error("Export the video first, then share it.");
 	const dir = recDir(project.id);
-	const posterFile = path.join(dir, "share-poster.jpg");
-	await runFfmpeg([
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-ss", String(Math.min(1, (project.lastExport.duration || 2) / 2)),
-		"-i", exportFile, "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3", posterFile,
-	]);
-	const share = await publish({
-		config: shareConfig,
-		project,
-		exportFile,
-		posterFile,
-		onProgress: (p) => {
-			job.progress = p;
-		},
-	});
-	await fsp.rm(posterFile, { force: true });
-	const fresh = await loadProject(project.id);
-	fresh.share = { ...share, exportAt: fresh.lastExport?.at || null, title: fresh.name };
-	await saveProject(fresh);
-	job.progress = 1;
-	job.status = "done";
-	job.url = share.url;
-	job.megabytes = Math.round(share.bytes / 1e5) / 10;
-	job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10;
+	const work = path.join(dir, ".share");
+	await fsp.mkdir(work, { recursive: true });
+	try {
+		const info = await probe(exportFile);
+		const { width, height } = info.video;
+		const fps = project.lastExport.fps === 60 ? 60 : 30;
+		const megabitsNow = ((await fsp.stat(exportFile)).size * 8) / Math.max(1, info.duration) / 1e6;
+		job.stage = "Preparing a smooth copy";
+
+		// 1. The copy that plays by default: at most 1080p, 30 fps, about 5 Mbps.
+		const versions = [];
+		const fitsLight = width <= 1920 && height <= 1080 && fps === 30 && megabitsNow <= 8;
+		if (fitsLight) {
+			versions.push({ label: shareLabel(height), file: exportFile, width, height });
+		} else {
+			const light = await makeStreamCopy(exportFile, path.join(work, "light.mp4"), { maxWidth: 1920, maxHeight: 1080, fps: 30, megabits: 5 });
+			versions.push({ label: shareLabel(light.height), ...light });
+			job.progress = 0.08;
+			// 2. The sharp one, for viewers who pick it: full size, with the bitrate kept streamable.
+			if (width > 1920 || height > 1080) {
+				const target = Math.max(8, Math.round(((width * height) / (3840 * 2160)) * 16 * (fps === 60 ? 1.3 : 1)));
+				const sharp =
+					megabitsNow <= target * 1.15
+						? { file: exportFile, width, height }
+						: await makeStreamCopy(exportFile, path.join(work, "sharp.mp4"), { maxWidth: width, maxHeight: height, fps, megabits: target });
+				const label = shareLabel(sharp.height);
+				if (label !== versions[0].label) versions.push({ label, ...sharp });
+			}
+		}
+		job.progress = 0.15;
+		job.stage = "Uploading";
+
+		const posterFile = path.join(work, "poster.jpg");
+		await runFfmpeg([
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-ss", String(Math.min(1, (project.lastExport.duration || 2) / 2)),
+			"-i", exportFile, "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3", posterFile,
+		]);
+		const share = await publish({
+			config: shareConfig,
+			project,
+			versions,
+			posterFile,
+			onProgress: (p) => {
+				job.progress = 0.15 + p * 0.85;
+			},
+		});
+		const fresh = await loadProject(project.id);
+		fresh.share = { ...share, exportAt: fresh.lastExport?.at || null, title: fresh.name };
+		await saveProject(fresh);
+		job.progress = 1;
+		job.status = "done";
+		job.url = share.url;
+		job.versions = share.sources.map((x) => `${x.label} (${Math.round(x.bytes / 1e5) / 10} MB)`);
+		job.megabytes = Math.round(share.bytes / 1e5) / 10;
+		job.seconds = Math.round((Date.now() - job.startedAt) / 100) / 10;
+	} finally {
+		await fsp.rm(work, { recursive: true, force: true });
+	}
 }
 
 async function stopSharing(id) {

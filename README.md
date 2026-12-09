@@ -39,7 +39,8 @@ everything is allowed.
 
 Sharing is optional and nothing is uploaded until you press **Share** on an exported video.
 The video goes to a Vercel Blob store and plays from a small watch site (the `share/` folder),
-at a link that is not listed anywhere. **Stop sharing** deletes the uploaded copy and the link
+at a link that is not listed anywhere. Shared videos play a light 1080p copy by default so they
+do not stutter; if the export is larger, viewers can switch to the sharp version. **Stop sharing** deletes the uploaded copy and the link
 stops working within a couple of minutes. Deleting a shared recording also takes its link down.
 
 To connect a fresh copy of this app to your own Vercel account:
@@ -57,9 +58,15 @@ To connect a fresh copy of this app to your own Vercel account:
 
 - **When recording:** Sharpness (1080p, 1440p or 4K) and Smoothness (30 or 60 fps). The screen is never
   recorded larger than it really is, so on a 3024 × 1964 MacBook display "4K" records every pixel.
-- **When exporting:** the Export dialog asks for resolution (1080p, 1440p, 4K), shape (wide, vertical,
-  square), frame rate and quality, and shows the expected file size. It warns when the export is larger
+- **When exporting:** the Export dialog asks for resolution (1080p, 1440p, 4K), shape (match screen, 16:9,
+  9:16, 1:1), frame rate and quality, and shows the expected file size. It warns when the export is larger
   than what was recorded, since that makes a bigger file but not a sharper one.
+
+## Frame and background
+
+New recordings fill the whole video: no background, and the frame takes the shape of your screen so
+there are no bars. In the editor's **Style** tab you can pick a coloured background (which adds space
+and rounded corners around the screen) or a fixed 16:9, 9:16 or 1:1 frame.
 
 ## Folders
 

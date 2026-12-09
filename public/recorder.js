@@ -241,7 +241,8 @@ export async function mountRecorder(root, params) {
 		geometry(
 			{
 				bubble,
-				background: { preset: "midnight", padding: 0.045, radius: 0.02 },
+				background: { preset: "none", padding: 0.045, radius: 0.02 },
+				fit: "screen",
 				output: "1080p",
 			},
 			{ screen: { width: window.screen.width || 16, height: window.screen.height || 10 }, camera: {} },
@@ -290,10 +291,12 @@ export async function mountRecorder(root, params) {
 		const g = previewGeometry();
 		const pct = (v, total) => `${(v / total) * 100}%`;
 		pv.classList.toggle("no-screen", !hasScreen);
+		pv.style.aspectRatio = hasScreen ? `${g.W} / ${g.H}` : "16 / 9";
 		pvScreen.hidden = !hasScreen;
 		Object.assign(pvScreen.style, {
 			left: pct(g.screen.x, g.W), top: pct(g.screen.y, g.H), width: pct(g.screen.w, g.W), height: pct(g.screen.h, g.H),
 		});
+		pvScreen.style.borderRadius = g.screen.r ? "2.2% / 3.6%" : "0";
 		const showBubble = hasScreen && hasCam && bubble.on;
 		pvBubble.hidden = !showBubble;
 		Object.assign(pvBubble.style, {
@@ -383,7 +386,7 @@ export async function mountRecorder(root, params) {
 			const placed = previewGeometry().bubble;
 			for (const c of Object.keys(CORNERS)) {
 				const snap = geometry(
-					{ bubble: { ...bubble, corner: c, pos: null }, background: { preset: "midnight", padding: 0.045, radius: 0.02 }, output: "1080p" },
+					{ bubble: { ...bubble, corner: c, pos: null }, background: { preset: "none", padding: 0.045, radius: 0.02 }, fit: "screen", output: "1080p" },
 					{ screen: { width: window.screen.width || 16, height: window.screen.height || 10 }, camera: {} },
 				).bubble;
 				if (Math.hypot(snap.x - placed.x, snap.y - placed.y) < 60) {

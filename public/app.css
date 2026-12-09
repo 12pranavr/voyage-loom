@@ -660,3 +660,6 @@ html { background: #f5f5f2; }
 .export-options p { margin: 0; }
 .warn { color: #b45a09 !important; }
 .modal-card { width: min(520px, 92vw); }
+
+/* ---------- background "None" ---------- */
+.swatch.none { background: linear-gradient(to top right, #fff calc(50% - 1.5px), #e5384b calc(50% - 1.5px), #e5384b calc(50% + 1.5px), #fff calc(50% + 1.5px)); }

@@ -6,10 +6,12 @@ import {
 	envelope,
 	formatTime,
 	geometry,
+	hasBackground,
 	keptRanges,
 	layoutIntervals,
 	mergeSame,
 	normalizeRanges,
+	outputSize,
 	outputTimeline,
 	sourceToOutput,
 	splitAt,
@@ -90,10 +92,35 @@ test("export plan: correct length, both video tracks and the microphone are used
 	const project = { tracks, edit: { ...defaultEdit(tracks, 12), segments: [seg(0, 4), seg(4, 7, "camera"), seg(7, 9, "screen", true), seg(9, 12, "screen")] } };
 	const plan = planExport({ project, dir: "/rec", cacheDir: "/rec/.cache", outFile: "/out.mp4", encoder: "libx264" });
 	assert.equal(plan.duration, 10);
-	assert.equal(plan.width, 1920);
+	assert.deepEqual([plan.width, plan.height, plan.fps], [1664, 1080, 30], "default frame takes the screen's shape");
 	const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
 	assert.match(graph, /alphamerge/);
 	assert.match(graph, /concat=n=2:v=0:a=1/);
 	assert.ok(plan.args.includes("/rec/screen.mp4") && plan.args.includes("/rec/camera.mp4") && plan.args.includes("/rec/mic.webm"));
 	assert.throws(() => planExport({ project: { tracks, edit: { ...project.edit, segments: [seg(0, 12, "bubble", true)] } }, dir: "/", cacheDir: "/", outFile: "/o.mp4", encoder: "libx264" }), /Nothing left/);
+});
+
+test("new recordings fill the frame: no background, frame shaped like the screen", () => {
+	const edit = defaultEdit(tracks, 10);
+	assert.equal(hasBackground(edit), false);
+	const g = geometry(edit, tracks);
+	assert.deepEqual([g.screen.x, g.screen.y, g.screen.w, g.screen.h, g.screen.r], [0, 0, g.W, g.H, 0]);
+	assert.deepEqual(outputSize({ ...edit, output: "4k" }, tracks), { W: 2560, H: 1662 }, "never larger than what was recorded");
+	assert.deepEqual(outputSize({ ...edit, output: "1440p" }, tracks), { W: 2218, H: 1440 });
+});
+
+test("a fixed 16:9 frame with a background keeps the padded, rounded look", () => {
+	const edit = { ...defaultEdit(tracks, 10), fit: "fixed", background: { preset: "midnight", padding: 0.045, radius: 0.02 } };
+	const g = geometry(edit, tracks);
+	assert.deepEqual([g.W, g.H], [1920, 1080]);
+	assert.ok(g.screen.x > 0 && g.screen.y > 0 && g.screen.r > 0);
+	assert.deepEqual(outputSize({ ...edit, output: "vertical", fit: "screen" }, tracks), { W: 1080, H: 1920 }, "vertical ignores match-screen");
+});
+
+test("export plan honours 60 fps and High quality", () => {
+	const project = { tracks, edit: { ...defaultEdit(tracks, 6), fit: "fixed", output: "4k", fps: 60, quality: "high" } };
+	const plan = planExport({ project, dir: "/rec", cacheDir: "/c", outFile: "/o.mp4", encoder: "h264_videotoolbox" });
+	assert.deepEqual([plan.width, plan.height, plan.fps], [3840, 2160, 60]);
+	assert.ok(plan.megabits > 60, "bigger picture, higher frame rate and High quality all raise the bitrate");
+	assert.ok(plan.args.join(" ").includes("-r 60"));
 });
