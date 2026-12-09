@@ -481,15 +481,15 @@ body.theme-light {
 .tk-layout { height: 34px; background: transparent; overflow: visible; }
 .tk-film { height: 58px; }
 .tk-wave { height: 34px; }
-.pill { position: absolute; top: 0; bottom: 0; padding: 0 1.5px; }
+.tl-pill { position: absolute; top: 0; bottom: 0; padding: 0 1.5px; }
 .pill-in {
 	height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 9px; border-radius: 9px; overflow: hidden;
 	background: var(--tint); color: var(--ink); font-size: 12px; font-weight: 650; white-space: nowrap;
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 28%, transparent);
 }
 .pill-in span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.pill .picto { width: 22px; height: 16px; }
-.pill.deleted .pill-in { --ink: #7a7d86; background: repeating-linear-gradient(135deg, #f0efeb 0 6px, #e3e2dd 6px 12px); }
+.tl-pill .picto { width: 22px; height: 16px; }
+.tl-pill.deleted .pill-in { --ink: #7a7d86; background: repeating-linear-gradient(135deg, #f0efeb 0 6px, #e3e2dd 6px 12px); }
 .tk-cuts { position: absolute; inset: 0; }
 .cut { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(246, 246, 243, 0.88) 0 7px, rgba(226, 225, 220, 0.88) 7px 14px); }
 .editor .tl-handle { z-index: 2; }
@@ -509,3 +509,5 @@ body.theme-light {
 	.ed-side { width: 270px; }
 	.layout-btn span:not(.picto) { display: none; }
 }
+
+.theme-light .corner.active::after { background: var(--accent); }

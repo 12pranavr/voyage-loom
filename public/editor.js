@@ -572,7 +572,7 @@ export async function mountEditor(root, id) {
 				h(
 					"div",
 					{
-						class: `pill layout-${s.layout}${s.deleted ? " deleted" : ""}`,
+						class: `tl-pill layout-${s.layout}${s.deleted ? " deleted" : ""}`,
 						style: `left:${pct(s.start)};width:${pct(s.end - s.start)}`,
 						title: `${full}: ${formatTime(s.start, true)} to ${formatTime(s.end, true)} (${length}). Double-click to select.`,
 					},
